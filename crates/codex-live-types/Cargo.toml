@@ -3,6 +3,7 @@ name = "codex-live-types"
 description = "Shared JSON types for the codex-live /summary and /events feed"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
