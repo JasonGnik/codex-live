@@ -16,12 +16,16 @@ scripts/secret_scan.py CI scan: no secrets, emails, auth.json keys or prompt tex
 
 ## Build and run
 
+Requires Rust 1.85 or newer (`rust-version` in `Cargo.toml`; CI builds and tests on 1.85 and
+on the latest stable).
+
 ```bash
 cargo build --release
 ./target/release/codex-live-server            # binds 127.0.0.1:8787
 curl -s localhost:8787/health
 curl -s localhost:8787/summary | jq .
-curl -N localhost:8787/events                 # SSE: `event: summary` every ~2 s
+curl -N localhost:8787/events                 # SSE: full `summary`, then only on change
+curl -N 'localhost:8787/events?delta=true'    # SSE: full `summary`, then small `delta`s
 ```
 
 Run against the committed fixtures (pinned clock for reproducible output):
@@ -46,7 +50,8 @@ DB_PATH=fixtures/state_fixture.sqlite SESSIONS_DIR=fixtures/sessions NOW_MS=1796
 | `RECENT_SECS` | `600` | not-live agents active within this are `liveness: recent` |
 | `IDLE_SECS` | `120` | live agents quiet longer than this are `state: idle` |
 | `SUBAGENT_LIVE_SECS` | `120` | sub-agent of a live parent is live if its rollout changed within this |
-| `EVENTS_INTERVAL_MS` | `2000` | SSE push period |
+| `EVENTS_INTERVAL_MS` | `2000` | SSE change-poll period |
+| `EVENTS_KEEPALIVE_SECS` | `15` | SSE keepalive comment period while nothing changes |
 | `NOW_MS` | unset | pin the clock (tests and samples) |
 
 `/summary` and `/events` accept `?window_hours=&recent_secs=&idle_secs=` to override per request.
@@ -98,8 +103,16 @@ on a public URL.** Keep `BIND=127.0.0.1` and use a private tunnel:
 - `GET /health` returns `{ok, db_readable, sessions_dir, process_scan, now_ms, version}`.
 - `GET /summary` returns a `Summary` (see `crates/codex-live-types/schema.json` and
   `samples/summary.fixtures*.json`).
-- `GET /events` is Server-Sent Events. It sends `event: summary` with the same JSON right away,
-  then every `EVENTS_INTERVAL_MS`.
+- `GET /events` is Server-Sent Events. It sends `event: summary` with the same JSON right away.
+  After that it polls every `EVENTS_INTERVAL_MS` and only sends when the content changed. The
+  check hashes the summary minus `updated_at`, plus each agent. While nothing changes, it sends a
+  `: keepalive` comment every `EVENTS_KEEPALIVE_SECS`.
+  - Default: each change re-sends the full `summary`.
+  - `?delta=true`: the first event is a full `summary`. Later events are `event: delta`
+    (`SummaryDelta`), which carries all the small global fields plus `upserted` (new or changed
+    agents, full objects) and `removed` (agent ids). To apply one, replace the globals, upsert by
+    `id`, drop the removed ids, then sort by `last_activity_ms` desc. A reconnect always starts
+    with a full `summary`.
 
 The global fields are `weekly_limit_percent`, `weekly_reset_at {epoch, iso}`, `updated_at`,
 `rate_limits` (weekly = the window with `window_minutes == 10080`, whatever its

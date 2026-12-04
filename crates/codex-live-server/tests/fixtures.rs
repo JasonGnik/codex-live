@@ -284,6 +284,104 @@ async fn http_health_summary_and_events() {
     let _: Summary = serde_json::from_str(data).unwrap();
 }
 
+async fn next_frame(body: &mut Body, wait: std::time::Duration) -> Option<String> {
+    let frame = tokio::time::timeout(wait, body.frame()).await.ok()??.ok()?;
+    Some(String::from_utf8(frame.into_data().ok()?.to_vec()).unwrap())
+}
+
+async fn sse_only_sends_on_change(query: &str, change_event: &str) -> String {
+    use std::time::{Duration, Instant};
+    let sessions = tempfile::tempdir().unwrap();
+    for f in fs::read_dir(repo().join("fixtures/sessions")).unwrap() {
+        let f = f.unwrap().path();
+        fs::copy(&f, sessions.path().join(f.file_name().unwrap())).unwrap();
+    }
+    let proc = fake_proc();
+    let mut cfg = Config::parse_from(["codex-live-server"]);
+    cfg.now_ms = Some(NOW_MS);
+    cfg.events_interval_ms = 250;
+    cfg.events_keepalive_secs = 1;
+    let src = source(Some(proc.path().into()), Some(sessions.path().into()));
+    let state = AppState::new(cfg, vec![Box::new(src)]);
+    let resp = router(state)
+        .oneshot(
+            Request::get(format!("/events{query}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut body = resp.into_body();
+
+    let first = next_frame(&mut body, Duration::from_secs(2)).await.unwrap();
+    assert!(first.starts_with("event: summary\n"), "{first}");
+
+    // Nothing changes on disk: ~10 polls must produce only keepalive comments.
+    let quiet_until = Instant::now() + Duration::from_millis(2600);
+    let mut keepalives = 0;
+    while let Some(frame) = next_frame(
+        &mut body,
+        quiet_until.saturating_duration_since(Instant::now()),
+    )
+    .await
+    {
+        assert_eq!(frame, ": keepalive\n\n", "unexpected frame while unchanged");
+        keepalives += 1;
+    }
+    assert!(
+        keepalives >= 2,
+        "expected keepalive comments, got {keepalives}"
+    );
+
+    let rollout = sessions
+        .path()
+        .join(format!("rollout-2026-12-04T15-41-43-{PARENT}.jsonl"));
+    let mut text = fs::read_to_string(&rollout).unwrap();
+    text.push_str(&serde_json::json!({"timestamp": "2026-12-04T21:49:58.000Z", "type": "response_item",
+        "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\":[\"cargo\",\"test\"]}", "call_id": "c9"}}).to_string());
+    text.push('\n');
+    fs::write(&rollout, text).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let frame = next_frame(
+            &mut body,
+            deadline.saturating_duration_since(Instant::now()),
+        )
+        .await
+        .expect("no event after the rollout changed");
+        if frame.starts_with(':') {
+            continue;
+        }
+        let prefix = format!("event: {change_event}\ndata: ");
+        assert!(frame.starts_with(&prefix), "{frame}");
+        // Exactly one event per change: the next frames are keepalives again.
+        if let Some(after) = next_frame(&mut body, Duration::from_millis(1200)).await {
+            assert_eq!(after, ": keepalive\n\n");
+        }
+        return frame[prefix.len()..].trim().to_string();
+    }
+}
+
+#[tokio::test]
+async fn events_full_mode_sends_only_on_change() {
+    let data = sse_only_sends_on_change("", "summary").await;
+    let s: Summary = serde_json::from_str(&data).unwrap();
+    assert_eq!(agent(&s, PARENT).state, AgentState::Working);
+    assert_eq!(s.agents.len(), 12);
+}
+
+#[tokio::test]
+async fn events_delta_mode_sends_only_changed_agents() {
+    let data = sse_only_sends_on_change("?delta=true", "delta").await;
+    let d: codex_live_types::SummaryDelta = serde_json::from_str(&data).unwrap();
+    assert_eq!(d.upserted.len(), 1);
+    assert_eq!(d.upserted[0].id, PARENT);
+    assert_eq!(d.upserted[0].state, AgentState::Working);
+    assert!(d.removed.is_empty());
+    assert_eq!(d.counts.by_state.working, 1);
+}
+
 #[test]
 fn committed_samples_are_current() {
     let proc = empty_proc();

@@ -41,6 +41,9 @@ pub struct Config {
     pub subagent_live_secs: i64,
     #[arg(long, env = "EVENTS_INTERVAL_MS", default_value_t = 2000)]
     pub events_interval_ms: u64,
+    /// SSE keepalive comment period while nothing changes.
+    #[arg(long, env = "EVENTS_KEEPALIVE_SECS", default_value_t = 15)]
+    pub events_keepalive_secs: u64,
     /// Pin "now" (epoch ms) for reproducible output against fixtures.
     #[arg(long, env = "NOW_MS")]
     pub now_ms: Option<i64>,
@@ -54,6 +57,8 @@ pub struct Overrides {
     pub window_hours: Option<f64>,
     pub recent_secs: Option<i64>,
     pub idle_secs: Option<i64>,
+    /// `/events` only: send `delta` events after the first full `summary`.
+    pub delta: Option<bool>,
 }
 
 impl Config {

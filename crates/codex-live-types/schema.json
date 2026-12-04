@@ -4,7 +4,8 @@
   "type": "object",
   "required": [
     "health",
-    "summary"
+    "summary",
+    "summary_delta"
   ],
   "properties": {
     "health": {
@@ -12,6 +13,9 @@
     },
     "summary": {
       "$ref": "#/definitions/Summary"
+    },
+    "summary_delta": {
+      "$ref": "#/definitions/SummaryDelta"
     }
   },
   "definitions": {
@@ -622,6 +626,97 @@
         },
         "weekly_limit_percent": {
           "description": "Weekly window used percent from the newest token_count event.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "weekly_reset_at": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "SummaryDelta": {
+      "description": "Body of a `delta` event on `GET /events?delta=true`, sent after an initial full `summary`.\n\nApply it by replacing every global field, upserting `upserted` agents by `id`, dropping `removed` ids, then re-sorting agents by `last_activity_ms` desc, `id` asc.",
+      "type": "object",
+      "required": [
+        "bots",
+        "counts",
+        "processes",
+        "removed",
+        "schema_version",
+        "sources",
+        "updated_at",
+        "updated_at_ms",
+        "upserted"
+      ],
+      "properties": {
+        "bots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotSummary"
+          }
+        },
+        "counts": {
+          "$ref": "#/definitions/Counts"
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProcessInfo"
+          }
+        },
+        "rate_limits": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RateLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "removed": {
+          "description": "Ids of agents no longer present.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SourceStatus"
+          }
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "updated_at_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "upserted": {
+          "description": "Agents that are new or changed since the previous event (full objects).",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Agent"
+          }
+        },
+        "weekly_limit_percent": {
           "type": [
             "number",
             "null"

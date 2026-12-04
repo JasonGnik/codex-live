@@ -1,6 +1,7 @@
 //! HTTP layer: `/health`, `/summary`, `/events` (SSE). All handlers are read-only.
 
 use crate::config::{Config, Overrides};
+use crate::events::{ChangeTracker, FeedEvent};
 use crate::source::SessionSource;
 use crate::summary::build_summary;
 use axum::extract::{Query, State};
@@ -66,22 +67,34 @@ async fn summary(State(state): State<AppState>, Query(o): Query<Overrides>) -> J
     Json(state.summary(o).await)
 }
 
-/// Emits a `summary` event immediately and then every `EVENTS_INTERVAL_MS`.
+/// Sends a full `summary` immediately, then polls every `EVENTS_INTERVAL_MS` and sends only
+/// when the content changed: a full `summary`, or a `delta` with `?delta=true`. While nothing
+/// changes, a `: keepalive` comment goes out every `EVENTS_KEEPALIVE_SECS`.
 async fn events(
     State(state): State<AppState>,
     Query(o): Query<Overrides>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let period = Duration::from_millis(state.config.events_interval_ms.max(250));
+    let keepalive = Duration::from_secs(state.config.events_keepalive_secs.max(1));
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let stream = stream::unfold((state, interval), move |(state, mut interval)| async move {
-        interval.tick().await;
-        let summary = state.summary(o).await;
-        let event = Event::default()
-            .event("summary")
-            .json_data(&summary)
-            .unwrap_or_else(|_| Event::default().event("error").data("serialize failed"));
-        Some((Ok(event), (state, interval)))
-    });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    let tracker = ChangeTracker::new(o.delta.unwrap_or(false));
+    let stream = stream::unfold(
+        (state, interval, tracker),
+        move |(state, mut interval, mut tracker)| async move {
+            loop {
+                interval.tick().await;
+                if let Some(feed) = tracker.observe(state.summary(o).await) {
+                    let event = Event::default().event(feed.name());
+                    let event = match &feed {
+                        FeedEvent::Summary(s) => event.json_data(s),
+                        FeedEvent::Delta(d) => event.json_data(d),
+                    }
+                    .unwrap_or_else(|_| Event::default().event("error").data("serialize failed"));
+                    return Some((Ok(event), (state, interval, tracker)));
+                }
+            }
+        },
+    );
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(keepalive).text("keepalive"))
 }

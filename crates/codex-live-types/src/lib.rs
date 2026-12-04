@@ -233,6 +233,28 @@ pub struct Summary {
     pub sources: Vec<SourceStatus>,
 }
 
+/// Body of a `delta` event on `GET /events?delta=true`, sent after an initial full `summary`.
+///
+/// Apply it by replacing every global field, upserting `upserted` agents by `id`, dropping
+/// `removed` ids, then re-sorting agents by `last_activity_ms` desc, `id` asc.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SummaryDelta {
+    pub schema_version: u32,
+    pub updated_at: String,
+    pub updated_at_ms: i64,
+    pub weekly_limit_percent: Option<f64>,
+    pub weekly_reset_at: Option<Timestamp>,
+    pub rate_limits: Option<RateLimits>,
+    pub counts: Counts,
+    pub bots: Vec<BotSummary>,
+    pub processes: Vec<ProcessInfo>,
+    pub sources: Vec<SourceStatus>,
+    /// Agents that are new or changed since the previous event (full objects).
+    pub upserted: Vec<Agent>,
+    /// Ids of agents no longer present.
+    pub removed: Vec<String>,
+}
+
 /// Body of `GET /health`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Health {
@@ -250,6 +272,7 @@ pub fn schema_json() -> String {
     #[allow(dead_code)]
     struct CodexLiveFeed {
         summary: Summary,
+        summary_delta: SummaryDelta,
         health: Health,
     }
     let schema = schemars::schema_for!(CodexLiveFeed);
