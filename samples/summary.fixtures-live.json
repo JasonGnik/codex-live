@@ -1,0 +1,550 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-04T21:50:00.000Z",
+  "updated_at_ms": 1796421000000,
+  "weekly_limit_percent": 94.0,
+  "weekly_reset_at": {
+    "epoch": 1796895398,
+    "iso": "2026-12-10T09:36:38Z"
+  },
+  "rate_limits": {
+    "provider": "codex",
+    "plan_type": "prolite",
+    "observed_at": "2026-12-04T21:49:53.755Z",
+    "weekly": {
+      "used_percent": 94.0,
+      "window_minutes": 10080,
+      "resets_at": {
+        "epoch": 1796895398,
+        "iso": "2026-12-10T09:36:38Z"
+      }
+    },
+    "five_hour": null,
+    "credits": {
+      "has_credits": false,
+      "unlimited": false,
+      "balance": "0"
+    }
+  },
+  "counts": {
+    "agents": 12,
+    "threads_total": 12,
+    "live": 2,
+    "recent": 1,
+    "by_state": {
+      "working": 0,
+      "thinking": 1,
+      "idle": 1,
+      "done": 10,
+      "error": 0
+    }
+  },
+  "bots": [
+    {
+      "bot": "Career Agent",
+      "agents": 9,
+      "live": 2
+    },
+    {
+      "bot": "Redwood RAG",
+      "agents": 3,
+      "live": 0
+    }
+  ],
+  "processes": [
+    {
+      "provider": "codex",
+      "pid": 4242,
+      "cwd": "/workspace/career-agent/wt-sidebar-gaps",
+      "elapsed_secs": 500
+    }
+  ],
+  "agents": [
+    {
+      "id": "01a24301-848a-75a1-9547-28be382988ea",
+      "parent_id": null,
+      "provider": "codex",
+      "bot": "Career Agent",
+      "nickname": null,
+      "state": "thinking",
+      "current_activity": "waiting on model",
+      "recent_log": [
+        {
+          "ts": "2026-12-04T21:41:43.320Z",
+          "kind": "session_start",
+          "text": "session started"
+        },
+        {
+          "ts": "2026-12-04T21:41:44.085Z",
+          "kind": "turn",
+          "text": "turn · gpt-6.2-sol (high)"
+        },
+        {
+          "ts": "2026-12-04T21:49:53.755Z",
+          "kind": "tokens",
+          "text": "tokens 4,863,321 total (4,751,872 cached input)"
+        }
+      ],
+      "tokens": {
+        "cached_input": 4751872,
+        "uncached_input": 96511,
+        "output": 14938,
+        "reasoning": 3415,
+        "total": 4863321,
+        "context_window": 475000,
+        "last_turn_input": 109112,
+        "source": "rollout"
+      },
+      "model": "gpt-6.2-sol",
+      "started_at": "2026-12-04T21:41:43.201Z",
+      "ended_at": null,
+      "liveness": "live",
+      "pid": 4242,
+      "cwd": "/workspace/career-agent/wt-sidebar-gaps",
+      "worktree": "wt-sidebar-gaps",
+      "reasoning_effort": "high",
+      "git_branch": "sol/sidebar-gaps",
+      "agent_path": null,
+      "depth": 0,
+      "children": [
+        "01a24303-4d2e-7c33-90f0-b5190ebe78c6",
+        "01a24305-1863-7031-80cd-046b3a98fa0f"
+      ],
+      "last_activity_at": "2026-12-04T21:49:53.755Z",
+      "last_activity_ms": 1796420993755
+    },
+    {
+      "id": "01a24305-1863-7031-80cd-046b3a98fa0f",
+      "parent_id": "01a24301-848a-75a1-9547-28be382988ea",
+      "provider": "codex",
+      "bot": "Career Agent",
+      "nickname": "Epicurus",
+      "state": "idle",
+      "current_activity": "idle for 3m",
+      "recent_log": [],
+      "tokens": {
+        "cached_input": 0,
+        "uncached_input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "total": 857555,
+        "context_window": null,
+        "last_turn_input": null,
+        "source": "db_total"
+      },
+      "model": "gpt-6.2-sol",
+      "started_at": "2026-12-04T21:45:37.124Z",
+      "ended_at": null,
+      "liveness": "live",
+      "pid": 4242,
+      "cwd": "/workspace/career-agent/wt-sidebar-gaps",
+      "worktree": "wt-sidebar-gaps",
+      "reasoning_effort": "high",
+      "git_branch": "sol/sidebar-gaps",
+      "agent_path": "/root/verify",
+      "depth": 1,
+      "children": [],
+      "last_activity_at": "2026-12-04T21:46:45.410Z",
+      "last_activity_ms": 1796420805410
+    },
+    {
+      "id": "01a24303-4d2e-7c33-90f0-b5190ebe78c6",
+      "parent_id": "01a24301-848a-75a1-9547-28be382988ea",
+      "provider": "codex",
+      "bot": "Career Agent",
+      "nickname": "Helmholtz",
+      "state": "done",
+      "current_activity": "finished",
+      "recent_log": [],
+      "tokens": {
+        "cached_input": 0,
+        "uncached_input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "total": 1393883,
+        "context_window": null,
+        "last_turn_input": null,
+        "source": "db_total"
+      },
+      "model": "gpt-6.2-sol",
+      "started_at": "2026-12-04T21:43:39.568Z",
+      "ended_at": "2026-12-04T21:45:30.160Z",
+      "liveness": "recent",
+      "pid": null,
+      "cwd": "/workspace/career-agent/wt-sidebar-gaps",
+      "worktree": "wt-sidebar-gaps",
+      "reasoning_effort": "high",
+      "git_branch": "sol/sidebar-gaps",
+      "agent_path": "/root/parser",
+      "depth": 1,
+      "children": [],
+      "last_activity_at": "2026-12-04T21:45:30.160Z",
+      "last_activity_ms": 1796420730160
+    },
+    {
+      "id": "01a242dc-296d-71f0-b79a-77e072b290d5",
+      "parent_id": null,
+      "provider": "codex",
+      "bot": "Career Agent",
+      "nickname": null,
+      "state": "done",
+      "current_activity": "finished",
+      "recent_log": [],
+      "tokens": {
+        "cached_input": 0,
+        "uncached_input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "total": 7379401,
+        "context_window": null,
+        "last_turn_input": null,
+        "source": "db_total"
+      },
+      "model": "gpt-6.2-sol",
+      "started_at": "2026-12-04T21:00:55.238Z",
+      "ended_at": "2026-12-04T21:38:38.486Z",
+      "liveness": "inactive",
+      "pid": null,
+      "cwd": "/workspace/career-agent/wt-feature-map-sidebar",
+      "worktree": "wt-feature-map-sidebar",
+      "reasoning_effort": "high",
+      "git_branch": "sol/feature-map-sidebar",
+      "agent_path": null,
+      "depth": 0,
+      "children": [
+        "01a242f1-01f0-7ca0-82b7-ac35056c94ae"
+      ],
+      "last_activity_at": "2026-12-04T21:38:38.486Z",
+      "last_activity_ms": 1796420318486
+    },
+    {
+      "id": "01a242f1-01f0-7ca0-82b7-ac35056c94ae",
+      "parent_id": "01a242dc-296d-71f0-b79a-77e072b290d5",
+      "provider": "codex",
+      "bot": "Career Agent",
+      "nickname": "James",
+      "state": "done",
+      "current_activity": "finished",
+      "recent_log": [],
+      "tokens": {
+        "cached_input": 0,
+        "uncached_input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "total": 2924738,
+        "context_window": null,
+        "last_turn_input": null,
+        "source": "db_total"
+      },
+      "model": "gpt-6.2-sol",
+      "started_at": "2026-12-04T21:23:40.663Z",
+      "ended_at": "2026-12-04T21:33:54.469Z",
+      "liveness": "inactive",
+      "pid": null,
+      "cwd": "/workspace/career-agent/wt-feature-map-sidebar",
+      "worktree": "wt-feature-map-sidebar",
+      "reasoning_effort": "high",
+      "git_branch": "sol/feature-map-sidebar",
+      "agent_path": "/root/comment_review",
+      "depth": 1,
+      "children": [],
+      "last_activity_at": "2026-12-04T21:33:54.469Z",
+      "last_activity_ms": 1796420034469
+    },
+    {
+      "id": "01a242a6-3db3-7423-a843-bb93a871a56f",
+      "parent_id": null,
+      "provider": "codex",
+      "bot": "Career Agent",
+      "nickname": null,
+      "state": "done",
+      "current_activity": "finished",
+      "recent_log": [
+        {
+          "ts": "2026-12-04T20:02:01.844Z",
+          "kind": "session_start",
+          "text": "session started"
+        },
+        {
+          "ts": "2026-12-04T20:02:02.846Z",
+          "kind": "turn",
+          "text": "turn · gpt-6.2-sol (high)"
+        },
+        {
+          "ts": "2026-12-04T20:20:59.875Z",
+          "kind": "tokens",
+          "text": "tokens 8,300,925 total (8,113,664 cached input)"
+        }
+      ],
+      "tokens": {
+        "cached_input": 8113664,
+        "uncached_input": 156641,
+        "output": 30620,
+        "reasoning": 7606,
+        "total": 8300925,
+        "context_window": 475000,
+        "last_turn_input": 180200,
+        "source": "rollout"
+      },
+      "model": "gpt-6.2-sol",
+      "started_at": "2026-12-04T20:02:01.616Z",
+      "ended_at": "2026-12-04T20:20:59.885Z",
+      "liveness": "inactive",
+      "pid": null,
+      "cwd": "/workspace/career-agent/wt-architecture-evals",
+      "worktree": "wt-architecture-evals",
+      "reasoning_effort": "high",
+      "git_branch": "sol/architecture-evals",
+      "agent_path": null,
+      "depth": 0,
+      "children": [],
+      "last_activity_at": "2026-12-04T20:20:59.885Z",
+      "last_activity_ms": 1796415659885
+    },
+    {
+      "id": "01a2424d-e934-7e50-bdf2-4af2ee348e53",
+      "parent_id": null,
+      "provider": "codex",
+      "bot": "Career Agent",
+      "nickname": null,
+      "state": "done",
+      "current_activity": "finished",
+      "recent_log": [],
+      "tokens": {
+        "cached_input": 0,
+        "uncached_input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "total": 7534560,
+        "context_window": null,
+        "last_turn_input": null,
+        "source": "db_total"
+      },
+      "model": "gpt-6.2-sol",
+      "started_at": "2026-12-04T18:25:31.959Z",
+      "ended_at": "2026-12-04T18:43:12.087Z",
+      "liveness": "inactive",
+      "pid": null,
+      "cwd": "/workspace/career-agent/wt-sidebar-posting",
+      "worktree": "wt-sidebar-posting",
+      "reasoning_effort": "high",
+      "git_branch": "sol/sidebar-posting",
+      "agent_path": null,
+      "depth": 0,
+      "children": [
+        "01a24253-474b-79d0-b9fe-2332e854aeb2"
+      ],
+      "last_activity_at": "2026-12-04T18:43:12.087Z",
+      "last_activity_ms": 1796409792087
+    },
+    {
+      "id": "01a24253-474b-79d0-b9fe-2332e854aeb2",
+      "parent_id": "01a2424d-e934-7e50-bdf2-4af2ee348e53",
+      "provider": "codex",
+      "bot": "Career Agent",
+      "nickname": "Mencius",
+      "state": "done",
+      "current_activity": "finished",
+      "recent_log": [
+        {
+          "ts": "2026-12-04T18:31:23.787Z",
+          "kind": "session_start",
+          "text": "session started"
+        },
+        {
+          "ts": "2026-12-04T18:31:24.507Z",
+          "kind": "turn",
+          "text": "turn · gpt-6.2-sol (high)"
+        },
+        {
+          "ts": "2026-12-04T18:31:42.997Z",
+          "kind": "tokens",
+          "text": "tokens 109,961 total (74,880 cached input)"
+        },
+        {
+          "ts": "2026-12-04T18:36:13.033Z",
+          "kind": "turn",
+          "text": "turn · gpt-6.2-sol (high)"
+        },
+        {
+          "ts": "2026-12-04T18:38:59.682Z",
+          "kind": "turn",
+          "text": "turn · gpt-6.2-sol (high)"
+        },
+        {
+          "ts": "2026-12-04T18:39:27.297Z",
+          "kind": "tokens",
+          "text": "tokens 1,282,863 total (1,199,360 cached input)"
+        }
+      ],
+      "tokens": {
+        "cached_input": 1199360,
+        "uncached_input": 76105,
+        "output": 7398,
+        "reasoning": 1004,
+        "total": 1282863,
+        "context_window": 475000,
+        "last_turn_input": 78043,
+        "source": "rollout"
+      },
+      "model": "gpt-6.2-sol",
+      "started_at": "2026-12-04T18:31:23.729Z",
+      "ended_at": "2026-12-04T18:39:27.304Z",
+      "liveness": "inactive",
+      "pid": null,
+      "cwd": "/workspace/career-agent/wt-sidebar-posting",
+      "worktree": "wt-sidebar-posting",
+      "reasoning_effort": "high",
+      "git_branch": "sol/sidebar-posting",
+      "agent_path": "/root/reviewer",
+      "depth": 1,
+      "children": [],
+      "last_activity_at": "2026-12-04T18:39:27.304Z",
+      "last_activity_ms": 1796409567304
+    },
+    {
+      "id": "01a24238-fbfb-7240-b41c-2362318f970d",
+      "parent_id": null,
+      "provider": "codex",
+      "bot": "Redwood RAG",
+      "nickname": null,
+      "state": "done",
+      "current_activity": "finished",
+      "recent_log": [],
+      "tokens": {
+        "cached_input": 0,
+        "uncached_input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "total": 12382885,
+        "context_window": null,
+        "last_turn_input": null,
+        "source": "db_total"
+      },
+      "model": "gpt-6.2-sol",
+      "started_at": "2026-12-04T18:02:41.418Z",
+      "ended_at": "2026-12-04T18:26:19.742Z",
+      "liveness": "inactive",
+      "pid": null,
+      "cwd": "/workspace/redwood-rag-work/wt-answer-bottleneck",
+      "worktree": "wt-answer-bottleneck",
+      "reasoning_effort": "high",
+      "git_branch": "answer-bottleneck",
+      "agent_path": null,
+      "depth": 0,
+      "children": [],
+      "last_activity_at": "2026-12-04T18:26:19.742Z",
+      "last_activity_ms": 1796408779742
+    },
+    {
+      "id": "01a24173-85d5-73c2-862e-56964efd0e02",
+      "parent_id": null,
+      "provider": "codex",
+      "bot": "Career Agent",
+      "nickname": null,
+      "state": "done",
+      "current_activity": "finished",
+      "recent_log": [],
+      "tokens": {
+        "cached_input": 0,
+        "uncached_input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "total": 1319121,
+        "context_window": null,
+        "last_turn_input": null,
+        "source": "db_total"
+      },
+      "model": "gpt-6.2-sol",
+      "started_at": "2026-12-04T14:26:59.673Z",
+      "ended_at": "2026-12-04T14:37:10.366Z",
+      "liveness": "inactive",
+      "pid": null,
+      "cwd": "/workspace/career-agent/wt-finish-apply-loop",
+      "worktree": "wt-finish-apply-loop",
+      "reasoning_effort": "high",
+      "git_branch": "sol/continue-apply-loop",
+      "agent_path": null,
+      "depth": 0,
+      "children": [],
+      "last_activity_at": "2026-12-04T14:37:10.366Z",
+      "last_activity_ms": 1796395030366
+    },
+    {
+      "id": "01a23e5f-0870-7521-a8e4-08f4a31513c2",
+      "parent_id": null,
+      "provider": "codex",
+      "bot": "Redwood RAG",
+      "nickname": null,
+      "state": "done",
+      "current_activity": "finished",
+      "recent_log": [],
+      "tokens": {
+        "cached_input": 0,
+        "uncached_input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "total": 1044017,
+        "context_window": null,
+        "last_turn_input": null,
+        "source": "db_total"
+      },
+      "model": "gpt-6.2-sol",
+      "started_at": "2026-12-04T00:05:45.203Z",
+      "ended_at": "2026-12-04T00:10:14.451Z",
+      "liveness": "inactive",
+      "pid": null,
+      "cwd": "/workspace/redwood-rag-work/wt-retrieval-answers",
+      "worktree": "wt-retrieval-answers",
+      "reasoning_effort": "high",
+      "git_branch": "retrieval-answers",
+      "agent_path": null,
+      "depth": 0,
+      "children": [],
+      "last_activity_at": "2026-12-04T00:10:14.451Z",
+      "last_activity_ms": 1796343014451
+    },
+    {
+      "id": "01a23e52-8d0c-72d2-9f99-6ddc463d4b3d",
+      "parent_id": null,
+      "provider": "codex",
+      "bot": "Redwood RAG",
+      "nickname": null,
+      "state": "done",
+      "current_activity": "finished",
+      "recent_log": [],
+      "tokens": {
+        "cached_input": 0,
+        "uncached_input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "total": 0,
+        "context_window": null,
+        "last_turn_input": null,
+        "source": "none"
+      },
+      "model": "gpt-6.2-sol",
+      "started_at": "2026-12-03T23:52:07.186Z",
+      "ended_at": "2026-12-03T23:54:27.506Z",
+      "liveness": "inactive",
+      "pid": null,
+      "cwd": "/workspace/redwood-rag-work/wt-retrieval-answers",
+      "worktree": "wt-retrieval-answers",
+      "reasoning_effort": "high",
+      "git_branch": "retrieval-answers",
+      "agent_path": null,
+      "depth": 0,
+      "children": [],
+      "last_activity_at": "2026-12-03T23:54:27.506Z",
+      "last_activity_ms": 1796342067506
+    }
+  ],
+  "sources": [
+    {
+      "provider": "codex",
+      "ok": true,
+      "process_scan": true,
+      "error": null
+    }
+  ]
+}

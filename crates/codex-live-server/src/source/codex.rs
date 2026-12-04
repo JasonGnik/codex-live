@@ -1,0 +1,385 @@
+//! Codex CLI source: `state_5.sqlite` threads + rollout tails + `/proc` liveness.
+
+use super::{SessionSource, SnapshotRequest, SourceHealth, SourceSnapshot};
+use crate::db::{self, DbSnapshot, ThreadRow};
+use crate::naming::bot_name;
+use crate::procfs::{self, ProcScan};
+use crate::redact::clean;
+use crate::rollout::{self, RolloutSummary};
+use crate::state::{current_activity, derive_state, LastEvent, StateInput};
+use crate::time::iso_from_ms;
+use codex_live_types::{Agent, Liveness, ProcessInfo, Provider, SourceStatus, TokenSource, Tokens};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct CodexSource {
+    pub db_path: PathBuf,
+    pub sessions_dir: PathBuf,
+    pub workspace: PathBuf,
+    pub runs_dir: PathBuf,
+    /// `None` disables the process scan (treated like a non-Linux host).
+    pub proc_root: Option<PathBuf>,
+}
+
+impl CodexSource {
+    /// Maps a DB `rollout_path` to a readable file: the path itself, else the same
+    /// `YYYY/MM/DD/<file>` under `sessions_dir`, else `<sessions_dir>/<file>`.
+    pub fn resolve_rollout(&self, rollout_path: &str) -> Option<PathBuf> {
+        let original = Path::new(rollout_path);
+        if !rollout::is_rollout_file(original) {
+            return None;
+        }
+        let mut candidates = vec![original.to_path_buf()];
+        if let Some((_, rel)) = rollout_path.rsplit_once("/sessions/") {
+            candidates.push(self.sessions_dir.join(rel));
+        }
+        candidates.push(self.sessions_dir.join(original.file_name()?));
+        candidates.into_iter().find(|p| p.is_file())
+    }
+
+    fn scan_processes(&self) -> ProcScan {
+        self.proc_root
+            .as_deref()
+            .map(|root| procfs::scan(root, &self.runs_dir))
+            .unwrap_or_default()
+    }
+}
+
+impl SessionSource for CodexSource {
+    fn provider(&self) -> Provider {
+        Provider::Codex
+    }
+
+    fn snapshot(&self, req: &SnapshotRequest) -> SourceSnapshot {
+        let procs = self.scan_processes();
+        match db::read_snapshot(&self.db_path) {
+            Ok(db) => assemble(&db, &procs, req, &self.workspace, &|row: &ThreadRow| {
+                self.resolve_rollout(&row.rollout_path)
+                    .and_then(|p| rollout::read_rollout(&p).ok())
+            }),
+            Err(e) => SourceSnapshot {
+                agents: Vec::new(),
+                threads_total: 0,
+                rate_limits: None,
+                processes: process_infos(&procs),
+                status: SourceStatus {
+                    provider: Provider::Codex,
+                    ok: false,
+                    process_scan: procs.available,
+                    error: Some(clean(&e.to_string())),
+                },
+            },
+        }
+    }
+
+    fn health(&self) -> SourceHealth {
+        SourceHealth {
+            store_readable: db::is_readable(&self.db_path),
+            sessions_dir: self.sessions_dir.is_dir(),
+            process_scan: self
+                .proc_root
+                .as_deref()
+                .is_some_and(|r| r.join("self").exists() || r.join("1").exists()),
+        }
+    }
+}
+
+fn process_infos(procs: &ProcScan) -> Vec<ProcessInfo> {
+    procs
+        .processes
+        .iter()
+        .map(|p| ProcessInfo {
+            provider: Provider::Codex,
+            pid: p.pid,
+            cwd: p.cwd.clone(),
+            elapsed_secs: p.elapsed_secs,
+        })
+        .collect()
+}
+
+struct Candidate<'a> {
+    row: &'a ThreadRow,
+    parent_id: Option<String>,
+    rollout: Option<RolloutSummary>,
+    /// Rollout mtime, ignored when later than `now` (clock skew / fresh checkout).
+    mtime_ms: Option<i64>,
+    last_activity_ms: i64,
+    live: bool,
+    pid: Option<u32>,
+}
+
+/// Core assembly over typed inputs. `read_rollout` is the only I/O and is injected.
+pub fn assemble(
+    db: &DbSnapshot,
+    procs: &ProcScan,
+    req: &SnapshotRequest,
+    workspace: &Path,
+    read_rollout: &dyn Fn(&ThreadRow) -> Option<RolloutSummary>,
+) -> SourceSnapshot {
+    let now = req.now_ms;
+    let mut parent_of: HashMap<&str, String> = db
+        .edges
+        .iter()
+        .map(|(p, c)| (c.as_str(), p.clone()))
+        .collect();
+    for row in &db.threads {
+        if let Some(p) = row.spawn.as_ref().and_then(|s| s.parent_thread_id.clone()) {
+            parent_of.entry(row.id.as_str()).or_insert(p);
+        }
+    }
+    let by_id: HashMap<&str, &ThreadRow> = db.threads.iter().map(|r| (r.id.as_str(), r)).collect();
+
+    let cutoff = now - req.window_ms;
+    let mut included: HashSet<&str> = db
+        .threads
+        .iter()
+        .filter(|r| {
+            procs.live_threads.contains_key(&r.id) || (!r.archived && r.updated_ms >= cutoff)
+        })
+        .map(|r| r.id.as_str())
+        .collect();
+    let mut frontier: Vec<&str> = included.iter().copied().collect();
+    while let Some(id) = frontier.pop() {
+        if let Some(parent) = parent_of.get(id).and_then(|p| by_id.get(p.as_str())) {
+            if included.insert(parent.id.as_str()) {
+                frontier.push(parent.id.as_str());
+            }
+        }
+    }
+
+    let mut cands: Vec<Candidate> = db
+        .threads
+        .iter()
+        .filter(|r| included.contains(r.id.as_str()))
+        .map(|row| {
+            let rollout = read_rollout(row);
+            let mtime_ms = rollout
+                .as_ref()
+                .and_then(|r| r.mtime_ms)
+                .filter(|m| *m <= now);
+            let last_event_ms = rollout.as_ref().and_then(|r| r.last_event_ms);
+            let last_activity_ms = [Some(row.updated_ms), last_event_ms, mtime_ms]
+                .into_iter()
+                .flatten()
+                .max()
+                .unwrap_or(row.created_ms);
+            let fd_pid = procs.live_threads.get(&row.id).copied();
+            let quiet_ms = now - last_activity_ms;
+            let live = fd_pid.is_some() || (!procs.available && quiet_ms <= req.subagent_live_ms);
+            Candidate {
+                row,
+                parent_id: parent_of.get(row.id.as_str()).cloned(),
+                rollout,
+                mtime_ms,
+                last_activity_ms,
+                live,
+                pid: fd_pid,
+            }
+        })
+        .collect();
+
+    apply_pid_file_hints(&mut cands, procs, req);
+    propagate_subagent_liveness(&mut cands, req);
+
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    for c in &cands {
+        if let Some(p) = c
+            .parent_id
+            .as_ref()
+            .filter(|p| included.contains(p.as_str()))
+        {
+            children
+                .entry(p.clone())
+                .or_default()
+                .push(c.row.id.clone());
+        }
+    }
+
+    let mut agents: Vec<Agent> = cands
+        .iter()
+        .map(|c| {
+            to_agent(
+                c,
+                req,
+                workspace,
+                children.remove(&c.row.id).unwrap_or_default(),
+            )
+        })
+        .collect();
+    agents.sort_by(|a, b| {
+        b.last_activity_ms
+            .cmp(&a.last_activity_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let rate_limits = cands
+        .iter()
+        .filter_map(|c| c.rollout.as_ref()?.rate.as_ref())
+        .max_by_key(|r| r.at_ms)
+        .map(|r| (r.at_ms, r.limits.clone()));
+
+    SourceSnapshot {
+        agents,
+        threads_total: db.threads.len() as u32,
+        rate_limits,
+        processes: process_infos(procs),
+        status: SourceStatus {
+            provider: Provider::Codex,
+            ok: true,
+            process_scan: procs.available,
+            error: None,
+        },
+    }
+}
+
+/// An alive factory pid whose cwd matches a top-level thread marks the most recently
+/// active such thread live, if it was active within the recent window.
+fn apply_pid_file_hints(cands: &mut [Candidate], procs: &ProcScan, req: &SnapshotRequest) {
+    for (pid, cwd) in &procs.pid_file_cwds {
+        let best = cands
+            .iter_mut()
+            .filter(|c| !c.row.is_subagent && &c.row.cwd == cwd)
+            .max_by_key(|c| c.last_activity_ms);
+        if let Some(c) = best {
+            if !c.live && req.now_ms - c.last_activity_ms <= req.recent_ms {
+                c.live = true;
+                c.pid = Some(*pid);
+            }
+        }
+    }
+}
+
+/// Spec rule (b): a sub-agent is live if its parent is live and its rollout changed recently.
+fn propagate_subagent_liveness(cands: &mut [Candidate], req: &SnapshotRequest) {
+    loop {
+        let live: HashMap<String, Option<u32>> = cands
+            .iter()
+            .filter(|c| c.live)
+            .map(|c| (c.row.id.clone(), c.pid))
+            .collect();
+        let mut changed = false;
+        for c in cands.iter_mut().filter(|c| !c.live) {
+            let Some(parent_pid) = c.parent_id.as_ref().and_then(|p| live.get(p)) else {
+                continue;
+            };
+            if c.mtime_ms
+                .is_some_and(|m| req.now_ms - m <= req.subagent_live_ms)
+            {
+                c.live = true;
+                c.pid = *parent_pid;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
+}
+
+fn to_agent(
+    c: &Candidate,
+    req: &SnapshotRequest,
+    workspace: &Path,
+    children: Vec<String>,
+) -> Agent {
+    let row = c.row;
+    let names = bot_name(&row.cwd, workspace);
+    let quiet_secs = (req.now_ms - c.last_activity_ms).max(0) / 1000;
+    let last_event = c.rollout.as_ref().map_or(LastEvent::None, |r| r.last_event);
+    let state = derive_state(StateInput {
+        live: c.live,
+        last_event,
+        quiet_secs,
+        idle_after_secs: req.idle_after_secs,
+    });
+    let last_text = c.rollout.as_ref().and_then(|r| r.last_text.as_deref());
+    let liveness = if c.live {
+        Liveness::Live
+    } else if req.now_ms - c.last_activity_ms <= req.recent_ms {
+        Liveness::Recent
+    } else {
+        Liveness::Inactive
+    };
+    let spawn = row.spawn.as_ref();
+    let nickname = row
+        .is_subagent
+        .then(|| {
+            row.agent_nickname
+                .clone()
+                .or_else(|| spawn.and_then(|s| s.agent_nickname.clone()))
+        })
+        .flatten()
+        .map(|n| clean(&n));
+    let depth = spawn
+        .and_then(|s| s.depth)
+        .unwrap_or(u32::from(c.parent_id.is_some()));
+
+    Agent {
+        id: row.id.clone(),
+        parent_id: c.parent_id.clone(),
+        provider: Provider::Codex,
+        bot: names.bot,
+        nickname,
+        state,
+        current_activity: current_activity(state, last_event, last_text, quiet_secs),
+        recent_log: c
+            .rollout
+            .as_ref()
+            .map(|r| r.log.clone())
+            .unwrap_or_default(),
+        tokens: tokens(row, c.rollout.as_ref()),
+        model: row
+            .model
+            .clone()
+            .or_else(|| c.rollout.as_ref().and_then(|r| r.model.clone())),
+        started_at: iso_from_ms(row.created_ms),
+        ended_at: (!c.live).then(|| iso_from_ms(c.last_activity_ms)),
+        liveness,
+        pid: c.pid,
+        cwd: row.cwd.clone(),
+        worktree: names.worktree,
+        reasoning_effort: row
+            .reasoning_effort
+            .clone()
+            .or_else(|| c.rollout.as_ref().and_then(|r| r.effort.clone())),
+        git_branch: row.git_branch.clone(),
+        agent_path: row
+            .agent_path
+            .clone()
+            .or_else(|| spawn.and_then(|s| s.agent_path.clone())),
+        depth,
+        children,
+        last_activity_at: iso_from_ms(c.last_activity_ms),
+        last_activity_ms: c.last_activity_ms,
+    }
+}
+
+fn tokens(row: &ThreadRow, rollout: Option<&RolloutSummary>) -> Tokens {
+    match rollout.and_then(|r| r.usage.as_ref()) {
+        Some(u) => Tokens {
+            cached_input: u.cached_input,
+            uncached_input: u.input.saturating_sub(u.cached_input),
+            output: u.output,
+            reasoning: u.reasoning,
+            total: u.total,
+            context_window: u.context_window,
+            last_turn_input: u.last_turn_input,
+            source: TokenSource::Rollout,
+        },
+        None => Tokens {
+            cached_input: 0,
+            uncached_input: 0,
+            output: 0,
+            reasoning: 0,
+            total: row.tokens_used,
+            context_window: None,
+            last_turn_input: None,
+            source: if row.tokens_used > 0 {
+                TokenSource::DbTotal
+            } else {
+                TokenSource::None
+            },
+        },
+    }
+}
