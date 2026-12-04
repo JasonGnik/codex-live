@@ -1,0 +1,844 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CodexLiveFeed",
+  "type": "object",
+  "required": [
+    "health",
+    "summary",
+    "summary_delta"
+  ],
+  "properties": {
+    "health": {
+      "$ref": "#/definitions/Health"
+    },
+    "summary": {
+      "$ref": "#/definitions/Summary"
+    },
+    "summary_delta": {
+      "$ref": "#/definitions/SummaryDelta"
+    }
+  },
+  "definitions": {
+    "Agent": {
+      "description": "One normalized agent (top-level session or sub-agent).",
+      "type": "object",
+      "required": [
+        "bot",
+        "children",
+        "current_activity",
+        "cwd",
+        "depth",
+        "id",
+        "last_activity_at",
+        "last_activity_ms",
+        "liveness",
+        "provider",
+        "recent_log",
+        "started_at",
+        "state",
+        "tokens"
+      ],
+      "properties": {
+        "agent_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bot": {
+          "description": "Display name derived from the first folder under WORKSPACE.",
+          "type": "string"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "current_activity": {
+          "description": "One short line describing what the agent is doing.",
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "depth": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "ended_at": {
+          "description": "ISO-8601 UTC of the last activity; null while live.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "git_branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "last_activity_at": {
+          "description": "ISO-8601 UTC of the newest of: last rollout event, rollout mtime, DB updated_at.",
+          "type": "string"
+        },
+        "last_activity_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "liveness": {
+          "$ref": "#/definitions/Liveness"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nickname": {
+          "description": "Sub-agent nickname (e.g. \"Epicurus\"); null for top-level sessions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_id": {
+          "description": "Parent agent id; null for top-level sessions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "provider": {
+          "$ref": "#/definitions/Provider"
+        },
+        "reasoning_effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recent_log": {
+          "description": "Up to 20 redacted entries, newest last.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LogEntry"
+          }
+        },
+        "started_at": {
+          "description": "ISO-8601 UTC.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/AgentState"
+        },
+        "tokens": {
+          "$ref": "#/definitions/Tokens"
+        },
+        "worktree": {
+          "description": "Path below the bot folder, e.g. \"wt-sidebar-gaps\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "AgentState": {
+      "description": "What the agent is doing right now, derived from rollout events plus process liveness.",
+      "oneOf": [
+        {
+          "description": "Live, and the last event is a tool call / command still in progress.",
+          "type": "string",
+          "enum": [
+            "working"
+          ]
+        },
+        {
+          "description": "Live, and the model is reasoning or the turn is waiting on the model.",
+          "type": "string",
+          "enum": [
+            "thinking"
+          ]
+        },
+        {
+          "description": "Live, but no events for longer than the idle threshold (default 120 s).",
+          "type": "string",
+          "enum": [
+            "idle"
+          ]
+        },
+        {
+          "description": "Process gone (or session ended normally).",
+          "type": "string",
+          "enum": [
+            "done"
+          ]
+        },
+        {
+          "description": "Ended with an error event or an aborted turn.",
+          "type": "string",
+          "enum": [
+            "error"
+          ]
+        }
+      ]
+    },
+    "BotSummary": {
+      "type": "object",
+      "required": [
+        "agents",
+        "bot",
+        "live"
+      ],
+      "properties": {
+        "agents": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "bot": {
+          "type": "string"
+        },
+        "live": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "Counts": {
+      "type": "object",
+      "required": [
+        "agents",
+        "by_state",
+        "live",
+        "recent",
+        "threads_total"
+      ],
+      "properties": {
+        "agents": {
+          "description": "Agents included in this summary (within the window, or live).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "by_state": {
+          "$ref": "#/definitions/StateCounts"
+        },
+        "live": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "recent": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "threads_total": {
+          "description": "All threads known to the sources, regardless of window.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "Credits": {
+      "type": "object",
+      "properties": {
+        "balance": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "has_credits": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "unlimited": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "Health": {
+      "description": "Body of `GET /health`.",
+      "type": "object",
+      "required": [
+        "db_readable",
+        "now_ms",
+        "ok",
+        "process_scan",
+        "sessions_dir",
+        "version"
+      ],
+      "properties": {
+        "db_readable": {
+          "type": "boolean"
+        },
+        "now_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "process_scan": {
+          "type": "boolean"
+        },
+        "sessions_dir": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string"
+        }
+      }
+    },
+    "Liveness": {
+      "description": "Coarse recency bucket from the spec's live/active rule; independent of [`AgentState`].",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "inactive"
+          ]
+        },
+        {
+          "description": "Rollout open in a running process (or sub-agent of a live parent with a fresh rollout).",
+          "type": "string",
+          "enum": [
+            "live"
+          ]
+        },
+        {
+          "description": "Not live, but touched within the recent threshold (default 10 min).",
+          "type": "string",
+          "enum": [
+            "recent"
+          ]
+        }
+      ]
+    },
+    "LogEntry": {
+      "description": "One redacted, truncated line of agent activity. Never contains prompt or instruction text.",
+      "type": "object",
+      "required": [
+        "kind",
+        "text",
+        "ts"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/LogKind"
+        },
+        "text": {
+          "description": "At most ~80 characters, secrets redacted.",
+          "type": "string"
+        },
+        "ts": {
+          "description": "ISO-8601 UTC event timestamp from the rollout.",
+          "type": "string"
+        }
+      }
+    },
+    "LogKind": {
+      "type": "string",
+      "enum": [
+        "session_start",
+        "turn",
+        "tool",
+        "tool_result",
+        "reasoning",
+        "message",
+        "tokens",
+        "complete",
+        "aborted",
+        "error"
+      ]
+    },
+    "ProcessInfo": {
+      "description": "A running agent process. Only pid, cwd and elapsed time; never the command line.",
+      "type": "object",
+      "required": [
+        "pid",
+        "provider"
+      ],
+      "properties": {
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "elapsed_secs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "provider": {
+          "$ref": "#/definitions/Provider"
+        }
+      }
+    },
+    "Provider": {
+      "description": "Where an agent's session came from. Only `codex` is implemented today.",
+      "type": "string",
+      "enum": [
+        "codex"
+      ]
+    },
+    "RateLimits": {
+      "type": "object",
+      "required": [
+        "observed_at",
+        "provider"
+      ],
+      "properties": {
+        "credits": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Credits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "five_hour": {
+          "description": "Window with `window_minutes == 300`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RateWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at": {
+          "description": "Timestamp of the token_count event these limits were read from.",
+          "type": "string"
+        },
+        "plan_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "$ref": "#/definitions/Provider"
+        },
+        "weekly": {
+          "description": "Window with `window_minutes == 10080`, regardless of primary/secondary label.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RateWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "RateWindow": {
+      "type": "object",
+      "required": [
+        "used_percent",
+        "window_minutes"
+      ],
+      "properties": {
+        "resets_at": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "used_percent": {
+          "type": "number",
+          "format": "double"
+        },
+        "window_minutes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "SourceStatus": {
+      "type": "object",
+      "required": [
+        "ok",
+        "process_scan",
+        "provider"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "process_scan": {
+          "description": "False off Linux or when /proc is unreadable; liveness then falls back to recent activity.",
+          "type": "boolean"
+        },
+        "provider": {
+          "$ref": "#/definitions/Provider"
+        }
+      }
+    },
+    "StateCounts": {
+      "type": "object",
+      "required": [
+        "done",
+        "error",
+        "idle",
+        "thinking",
+        "working"
+      ],
+      "properties": {
+        "done": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "error": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "idle": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "thinking": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "working": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "Summary": {
+      "description": "Body of `GET /summary` and of each `summary` event on `GET /events`.",
+      "type": "object",
+      "required": [
+        "agents",
+        "bots",
+        "counts",
+        "processes",
+        "schema_version",
+        "sources",
+        "updated_at",
+        "updated_at_ms"
+      ],
+      "properties": {
+        "agents": {
+          "description": "Flat list, newest activity first. Build the tree with `parent_id` / `children`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Agent"
+          }
+        },
+        "bots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotSummary"
+          }
+        },
+        "counts": {
+          "$ref": "#/definitions/Counts"
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProcessInfo"
+          }
+        },
+        "rate_limits": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RateLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SourceStatus"
+          }
+        },
+        "updated_at": {
+          "description": "ISO-8601 UTC.",
+          "type": "string"
+        },
+        "updated_at_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "weekly_limit_percent": {
+          "description": "Weekly window used percent from the newest token_count event.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "weekly_reset_at": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "SummaryDelta": {
+      "description": "Body of a `delta` event on `GET /events?delta=true`, sent after an initial full `summary`.\n\nApply it by replacing every global field, upserting `upserted` agents by `id`, dropping `removed` ids, then re-sorting agents by `last_activity_ms` desc, `id` asc.",
+      "type": "object",
+      "required": [
+        "bots",
+        "counts",
+        "processes",
+        "removed",
+        "schema_version",
+        "sources",
+        "updated_at",
+        "updated_at_ms",
+        "upserted"
+      ],
+      "properties": {
+        "bots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotSummary"
+          }
+        },
+        "counts": {
+          "$ref": "#/definitions/Counts"
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProcessInfo"
+          }
+        },
+        "rate_limits": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RateLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "removed": {
+          "description": "Ids of agents no longer present.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SourceStatus"
+          }
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "updated_at_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "upserted": {
+          "description": "Agents that are new or changed since the previous event (full objects).",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Agent"
+          }
+        },
+        "weekly_limit_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "weekly_reset_at": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "Timestamp": {
+      "description": "A point in time as both epoch seconds and ISO-8601 UTC.",
+      "type": "object",
+      "required": [
+        "epoch",
+        "iso"
+      ],
+      "properties": {
+        "epoch": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "iso": {
+          "type": "string"
+        }
+      }
+    },
+    "TokenSource": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "none"
+          ]
+        },
+        {
+          "description": "Breakdown from the newest rollout `token_count` event.",
+          "type": "string",
+          "enum": [
+            "rollout"
+          ]
+        },
+        {
+          "description": "Only the DB `tokens_used` total was available; breakdown fields are 0.",
+          "type": "string",
+          "enum": [
+            "db_total"
+          ]
+        }
+      ]
+    },
+    "Tokens": {
+      "description": "Cumulative token counts for one session. Counts only, never prices.",
+      "type": "object",
+      "required": [
+        "cached_input",
+        "output",
+        "reasoning",
+        "source",
+        "total",
+        "uncached_input"
+      ],
+      "properties": {
+        "cached_input": {
+          "description": "Input tokens served from the prompt cache (not billed as fresh input).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "context_window": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "last_turn_input": {
+          "description": "Input tokens of the most recent model call (context fill).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "output": {
+          "description": "Output tokens, including reasoning.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "reasoning": {
+          "description": "Reasoning tokens; a subset of `output`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "source": {
+          "$ref": "#/definitions/TokenSource"
+        },
+        "total": {
+          "description": "`total_tokens` as reported by Codex (or DB `tokens_used` fallback).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "uncached_input": {
+          "description": "Input tokens not served from cache (`input_tokens - cached_input_tokens`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    }
+  }
+}

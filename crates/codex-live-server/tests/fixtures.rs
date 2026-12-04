@@ -1,0 +1,412 @@
+use axum::body::Body;
+use axum::http::Request;
+use clap::Parser;
+use codex_live_server::api::{router, AppState};
+use codex_live_server::config::Config;
+use codex_live_server::source::codex::CodexSource;
+use codex_live_server::source::{SessionSource, SnapshotRequest};
+use codex_live_server::summary::build_summary;
+use codex_live_types::{AgentState, Liveness, Summary, TokenSource};
+use http_body_util::BodyExt;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use tower::ServiceExt;
+
+/// 2026-12-04T21:50:00Z, a few seconds after the newest fixture event.
+const NOW_MS: i64 = 1_796_421_000_000;
+const PARENT: &str = "01a24301-848a-75a1-9547-28be382988ea";
+const HELMHOLTZ: &str = "01a24303-4d2e-7c33-90f0-b5190ebe78c6";
+const EPICURUS: &str = "01a24305-1863-7031-80cd-046b3a98fa0f";
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn source(proc_root: Option<PathBuf>, sessions: Option<PathBuf>) -> CodexSource {
+    CodexSource {
+        db_path: repo().join("fixtures/state_fixture.sqlite"),
+        sessions_dir: sessions.unwrap_or_else(|| repo().join("fixtures/sessions")),
+        workspace: PathBuf::from("/workspace"),
+        runs_dir: PathBuf::from("/nonexistent/runs"),
+        proc_root,
+    }
+}
+
+fn request() -> SnapshotRequest {
+    SnapshotRequest {
+        now_ms: NOW_MS,
+        window_ms: 24 * 3_600_000,
+        recent_ms: 600_000,
+        idle_after_secs: 120,
+        subagent_live_ms: 120_000,
+    }
+}
+
+fn summarize(src: CodexSource) -> Summary {
+    let sources: Vec<Box<dyn SessionSource>> = vec![Box::new(src)];
+    build_summary(&sources, &request())
+}
+
+/// Empty proc dir: process scan "works" but finds nothing (a box with no codex running).
+fn empty_proc() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+/// Fake /proc with one `codex exec` holding the parent's rollout and Epicurus' writer lock.
+fn fake_proc() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let p = root.path().join("4242");
+    fs::create_dir_all(p.join("fd")).unwrap();
+    fs::write(
+        p.join("cmdline"),
+        b"/home/box/.local/bin/codex\0exec\0--json\0-\0",
+    )
+    .unwrap();
+    fs::write(
+        p.join("stat"),
+        "4242 (codex) S 1 4242 4242 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100000 0 0",
+    )
+    .unwrap();
+    fs::write(root.path().join("uptime"), "1500.00 100.00").unwrap();
+    symlink("/workspace/career-agent/wt-sidebar-gaps", p.join("cwd")).unwrap();
+    symlink(
+        format!("/home/box/.codex/sessions/2026/12/04/rollout-2026-12-04T15-41-43-{PARENT}.jsonl"),
+        p.join("fd/7"),
+    )
+    .unwrap();
+    symlink(
+        format!("/home/box/.codex/thread-writer-locks/{EPICURUS}.lock"),
+        p.join("fd/8"),
+    )
+    .unwrap();
+    root
+}
+
+fn agent<'a>(s: &'a Summary, id: &str) -> &'a codex_live_types::Agent {
+    s.agents
+        .iter()
+        .find(|a| a.id == id)
+        .unwrap_or_else(|| panic!("agent {id} missing"))
+}
+
+#[test]
+fn fixtures_summary_counts_and_rate_limits() {
+    let proc = empty_proc();
+    let s = summarize(source(Some(proc.path().into()), None));
+    assert_eq!(s.counts.threads_total, 12);
+    assert_eq!(s.counts.agents, 12);
+    assert_eq!(s.counts.live, 0);
+    assert_eq!(s.counts.by_state.done, 12);
+    assert_eq!(s.weekly_limit_percent, Some(94.0));
+    let reset = s.weekly_reset_at.as_ref().unwrap();
+    assert_eq!(reset.epoch, 1_796_895_398);
+    assert_eq!(reset.iso, "2026-12-10T09:36:38Z");
+    let rl = s.rate_limits.as_ref().unwrap();
+    assert_eq!(rl.observed_at, "2026-12-04T21:49:53.755Z");
+    assert_eq!(rl.plan_type.as_deref(), Some("prolite"));
+    assert!(rl.five_hour.is_none());
+    assert!(s.sources[0].ok && s.sources[0].process_scan);
+}
+
+#[test]
+fn fixtures_subagent_tree() {
+    let proc = empty_proc();
+    let s = summarize(source(Some(proc.path().into()), None));
+    let parent = agent(&s, PARENT);
+    assert_eq!(parent.parent_id, None);
+    assert_eq!(parent.nickname, None);
+    let mut kids = parent.children.clone();
+    kids.sort();
+    assert_eq!(kids, vec![HELMHOLTZ.to_string(), EPICURUS.to_string()]);
+    let epicurus = agent(&s, EPICURUS);
+    assert_eq!(epicurus.parent_id.as_deref(), Some(PARENT));
+    assert_eq!(epicurus.nickname.as_deref(), Some("Epicurus"));
+    assert_eq!(epicurus.agent_path.as_deref(), Some("/root/verify"));
+    assert_eq!(epicurus.depth, 1);
+    let tops = s.agents.iter().filter(|a| a.parent_id.is_none()).count();
+    assert_eq!(tops, 8);
+}
+
+#[test]
+fn fixtures_tokens_and_names() {
+    let proc = empty_proc();
+    let s = summarize(source(Some(proc.path().into()), None));
+    let p = agent(&s, PARENT);
+    assert_eq!(p.bot, "Career Agent");
+    assert_eq!(p.worktree.as_deref(), Some("wt-sidebar-gaps"));
+    assert_eq!(p.provider, codex_live_types::Provider::Codex);
+    assert_eq!(p.model.as_deref(), Some("gpt-6.2-sol"));
+    let t = &p.tokens;
+    assert_eq!(t.source, TokenSource::Rollout);
+    assert_eq!(t.cached_input, 4_751_872);
+    assert_eq!(t.uncached_input, 4_848_383 - 4_751_872);
+    assert_eq!(t.output, 14_938);
+    assert_eq!(t.reasoning, 3_415);
+    assert_eq!(t.total, 4_863_321);
+    assert_eq!(t.context_window, Some(475_000));
+    assert_eq!(t.last_turn_input, Some(109_112));
+    assert!(!p.recent_log.is_empty() && p.recent_log.len() <= 20);
+    assert_eq!(p.ended_at.as_deref(), Some("2026-12-04T21:49:53.755Z"));
+
+    let db_only = agent(&s, "01a2424d-e934-7e50-bdf2-4af2ee348e53");
+    assert_eq!(db_only.tokens.source, TokenSource::DbTotal);
+    assert_eq!(db_only.tokens.total, 7_534_560);
+    let none = agent(&s, "01a23e52-8d0c-72d2-9f99-6ddc463d4b3d");
+    assert_eq!(none.bot, "Redwood RAG");
+    assert_eq!(none.tokens.source, TokenSource::None);
+}
+
+#[test]
+fn fd_liveness_from_fake_proc() {
+    let proc = fake_proc();
+    let s = summarize(source(Some(proc.path().into()), None));
+    let p = agent(&s, PARENT);
+    assert_eq!(p.liveness, Liveness::Live);
+    assert_eq!(p.pid, Some(4242));
+    assert_eq!(p.state, AgentState::Thinking);
+    assert_eq!(p.ended_at, None);
+    let e = agent(&s, EPICURUS);
+    assert_eq!(e.liveness, Liveness::Live);
+    assert_eq!(
+        e.state,
+        AgentState::Idle,
+        "quiet 194s > 120s idle threshold"
+    );
+    assert_eq!(agent(&s, HELMHOLTZ).state, AgentState::Done);
+    assert_eq!(s.processes.len(), 1);
+    assert_eq!(s.processes[0].elapsed_secs, Some(500));
+    assert_eq!(s.counts.live, 2);
+}
+
+#[test]
+fn no_proc_falls_back_to_recent_activity() {
+    let s = summarize(source(None, None));
+    assert!(!s.sources[0].process_scan);
+    assert_eq!(agent(&s, PARENT).liveness, Liveness::Live);
+    assert_eq!(agent(&s, EPICURUS).liveness, Liveness::Recent);
+}
+
+#[test]
+fn pending_tool_call_makes_agent_working_end_to_end() {
+    let sessions = tempfile::tempdir().unwrap();
+    let name = format!("rollout-2026-12-04T15-41-43-{PARENT}.jsonl");
+    let mut body = fs::read_to_string(repo().join("fixtures/sessions").join(&name)).unwrap();
+    let args = serde_json::json!({"command": ["bash", "-lc", "GITHUB_TOKEN=abc123 cargo test --workspace"]}).to_string();
+    body.push_str(&serde_json::json!({"timestamp": "2026-12-04T21:49:58.000Z", "type": "response_item",
+        "payload": {"type": "function_call", "name": "shell", "arguments": args, "call_id": "call_1"}}).to_string());
+    body.push('\n');
+    fs::write(sessions.path().join(&name), body).unwrap();
+
+    let proc = fake_proc();
+    let s = summarize(source(
+        Some(proc.path().into()),
+        Some(sessions.path().into()),
+    ));
+    let p = agent(&s, PARENT);
+    assert_eq!(p.state, AgentState::Working);
+    assert_eq!(
+        p.current_activity,
+        "running shell: GITHUB_TOKEN=[REDACTED] cargo test --workspace"
+    );
+    let last = p.recent_log.last().unwrap();
+    assert_eq!(last.kind, codex_live_types::LogKind::Tool);
+    assert!(!serde_json::to_string(&s).unwrap().contains("abc123"));
+}
+
+#[test]
+fn output_never_contains_forbidden_fields() {
+    let proc = fake_proc();
+    let json = serde_json::to_string(&summarize(source(Some(proc.path().into()), None))).unwrap();
+    for needle in [
+        "first_user_message",
+        "\"title\"",
+        "\"preview\"",
+        "creator_",
+        "auth.json",
+        "sk-",
+        "Bearer ",
+    ] {
+        assert!(!json.contains(needle), "found {needle}");
+    }
+}
+
+fn http_state(proc_root: &Path) -> AppState {
+    let mut cfg = Config::parse_from(["codex-live-server"]);
+    cfg.now_ms = Some(NOW_MS);
+    cfg.events_interval_ms = 250;
+    let src = source(Some(proc_root.into()), None);
+    AppState::new(cfg, vec![Box::new(src)])
+}
+
+async fn get(state: AppState, uri: &str) -> (u16, String, String) {
+    let resp = router(state)
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let ctype = resp
+        .headers()
+        .get("content-type")
+        .map(|v| v.to_str().unwrap().to_string())
+        .unwrap_or_default();
+    if ctype.starts_with("text/event-stream") {
+        let mut body = resp.into_body();
+        let frame = body.frame().await.unwrap().unwrap();
+        let chunk = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+        return (status, ctype, chunk);
+    }
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, ctype, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn http_health_summary_and_events() {
+    let proc = empty_proc();
+    let (status, _, body) = get(http_state(proc.path()), "/health").await;
+    assert_eq!(status, 200);
+    let health: codex_live_types::Health = serde_json::from_str(&body).unwrap();
+    assert!(health.ok && health.db_readable && health.sessions_dir);
+
+    let (status, _, body) = get(http_state(proc.path()), "/summary?window_hours=6").await;
+    assert_eq!(status, 200);
+    let summary: Summary = serde_json::from_str(&body).unwrap();
+    assert!(
+        summary.agents.len() < 12,
+        "window_hours query param narrows the window"
+    );
+
+    let (status, ctype, chunk) = get(http_state(proc.path()), "/events").await;
+    assert_eq!(status, 200);
+    assert!(ctype.starts_with("text/event-stream"));
+    assert!(chunk.starts_with("event: summary\ndata: {"), "{chunk}");
+    let data = chunk.trim_start_matches("event: summary\ndata: ").trim();
+    let _: Summary = serde_json::from_str(data).unwrap();
+}
+
+async fn next_frame(body: &mut Body, wait: std::time::Duration) -> Option<String> {
+    let frame = tokio::time::timeout(wait, body.frame()).await.ok()??.ok()?;
+    Some(String::from_utf8(frame.into_data().ok()?.to_vec()).unwrap())
+}
+
+async fn sse_only_sends_on_change(query: &str, change_event: &str) -> String {
+    use std::time::{Duration, Instant};
+    let sessions = tempfile::tempdir().unwrap();
+    for f in fs::read_dir(repo().join("fixtures/sessions")).unwrap() {
+        let f = f.unwrap().path();
+        fs::copy(&f, sessions.path().join(f.file_name().unwrap())).unwrap();
+    }
+    let proc = fake_proc();
+    let mut cfg = Config::parse_from(["codex-live-server"]);
+    cfg.now_ms = Some(NOW_MS);
+    cfg.events_interval_ms = 250;
+    cfg.events_keepalive_secs = 1;
+    let src = source(Some(proc.path().into()), Some(sessions.path().into()));
+    let state = AppState::new(cfg, vec![Box::new(src)]);
+    let resp = router(state)
+        .oneshot(
+            Request::get(format!("/events{query}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut body = resp.into_body();
+
+    let first = next_frame(&mut body, Duration::from_secs(2)).await.unwrap();
+    assert!(first.starts_with("event: summary\n"), "{first}");
+
+    // Nothing changes on disk: ~10 polls must produce only keepalive comments.
+    let quiet_until = Instant::now() + Duration::from_millis(2600);
+    let mut keepalives = 0;
+    while let Some(frame) = next_frame(
+        &mut body,
+        quiet_until.saturating_duration_since(Instant::now()),
+    )
+    .await
+    {
+        assert_eq!(frame, ": keepalive\n\n", "unexpected frame while unchanged");
+        keepalives += 1;
+    }
+    assert!(
+        keepalives >= 2,
+        "expected keepalive comments, got {keepalives}"
+    );
+
+    let rollout = sessions
+        .path()
+        .join(format!("rollout-2026-12-04T15-41-43-{PARENT}.jsonl"));
+    let mut text = fs::read_to_string(&rollout).unwrap();
+    text.push_str(&serde_json::json!({"timestamp": "2026-12-04T21:49:58.000Z", "type": "response_item",
+        "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\":[\"cargo\",\"test\"]}", "call_id": "c9"}}).to_string());
+    text.push('\n');
+    fs::write(&rollout, text).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let frame = next_frame(
+            &mut body,
+            deadline.saturating_duration_since(Instant::now()),
+        )
+        .await
+        .expect("no event after the rollout changed");
+        if frame.starts_with(':') {
+            continue;
+        }
+        let prefix = format!("event: {change_event}\ndata: ");
+        assert!(frame.starts_with(&prefix), "{frame}");
+        // Exactly one event per change: the next frames are keepalives again.
+        if let Some(after) = next_frame(&mut body, Duration::from_millis(1200)).await {
+            assert_eq!(after, ": keepalive\n\n");
+        }
+        return frame[prefix.len()..].trim().to_string();
+    }
+}
+
+#[tokio::test]
+async fn events_full_mode_sends_only_on_change() {
+    let data = sse_only_sends_on_change("", "summary").await;
+    let s: Summary = serde_json::from_str(&data).unwrap();
+    assert_eq!(agent(&s, PARENT).state, AgentState::Working);
+    assert_eq!(s.agents.len(), 12);
+}
+
+#[tokio::test]
+async fn events_delta_mode_sends_only_changed_agents() {
+    let data = sse_only_sends_on_change("?delta=true", "delta").await;
+    let d: codex_live_types::SummaryDelta = serde_json::from_str(&data).unwrap();
+    assert_eq!(d.upserted.len(), 1);
+    assert_eq!(d.upserted[0].id, PARENT);
+    assert_eq!(d.upserted[0].state, AgentState::Working);
+    assert!(d.removed.is_empty());
+    assert_eq!(d.counts.by_state.working, 1);
+}
+
+#[test]
+fn committed_samples_are_current() {
+    let proc = empty_proc();
+    let live = fake_proc();
+    let samples = [
+        (
+            "samples/summary.fixtures.json",
+            summarize(source(Some(proc.path().into()), None)),
+        ),
+        (
+            "samples/summary.fixtures-live.json",
+            summarize(source(Some(live.path().into()), None)),
+        ),
+    ];
+    for (rel, summary) in samples {
+        let path = repo().join(rel);
+        let generated = serde_json::to_string_pretty(&summary).unwrap() + "\n";
+        if std::env::var_os("UPDATE_SAMPLES").is_some() {
+            fs::write(&path, &generated).unwrap();
+            continue;
+        }
+        let committed = fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(
+            committed, generated,
+            "{rel} is stale; run `UPDATE_SAMPLES=1 cargo test`"
+        );
+    }
+}

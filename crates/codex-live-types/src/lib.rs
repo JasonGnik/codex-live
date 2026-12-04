@@ -1,0 +1,319 @@
+//! Wire types for the codex-live feed (`GET /summary`, `GET /events`, `GET /health`).
+//!
+//! These are plain serde structs so any UI (Tauri, egui, Iced, Swift via `schema.json`) can
+//! consume the feed without depending on the server. Token fields are counts only: the server
+//! never computes prices, and cached input is reported separately because it is not billed spend.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Where an agent's session came from. Only `codex` is implemented today.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    Codex,
+}
+
+/// What the agent is doing right now, derived from rollout events plus process liveness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    /// Live, and the last event is a tool call / command still in progress.
+    Working,
+    /// Live, and the model is reasoning or the turn is waiting on the model.
+    Thinking,
+    /// Live, but no events for longer than the idle threshold (default 120 s).
+    Idle,
+    /// Process gone (or session ended normally).
+    Done,
+    /// Ended with an error event or an aborted turn.
+    Error,
+}
+
+/// Coarse recency bucket from the spec's live/active rule; independent of [`AgentState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Liveness {
+    /// Rollout open in a running process (or sub-agent of a live parent with a fresh rollout).
+    Live,
+    /// Not live, but touched within the recent threshold (default 10 min).
+    Recent,
+    Inactive,
+}
+
+/// A point in time as both epoch seconds and ISO-8601 UTC.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Timestamp {
+    pub epoch: i64,
+    pub iso: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LogKind {
+    SessionStart,
+    Turn,
+    Tool,
+    ToolResult,
+    Reasoning,
+    Message,
+    Tokens,
+    Complete,
+    Aborted,
+    Error,
+}
+
+/// One redacted, truncated line of agent activity. Never contains prompt or instruction text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LogEntry {
+    /// ISO-8601 UTC event timestamp from the rollout.
+    pub ts: String,
+    pub kind: LogKind,
+    /// At most ~80 characters, secrets redacted.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenSource {
+    /// Breakdown from the newest rollout `token_count` event.
+    Rollout,
+    /// Only the DB `tokens_used` total was available; breakdown fields are 0.
+    DbTotal,
+    None,
+}
+
+/// Cumulative token counts for one session. Counts only, never prices.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Tokens {
+    /// Input tokens served from the prompt cache (not billed as fresh input).
+    pub cached_input: u64,
+    /// Input tokens not served from cache (`input_tokens - cached_input_tokens`).
+    pub uncached_input: u64,
+    /// Output tokens, including reasoning.
+    pub output: u64,
+    /// Reasoning tokens; a subset of `output`.
+    pub reasoning: u64,
+    /// `total_tokens` as reported by Codex (or DB `tokens_used` fallback).
+    pub total: u64,
+    pub context_window: Option<u64>,
+    /// Input tokens of the most recent model call (context fill).
+    pub last_turn_input: Option<u64>,
+    pub source: TokenSource,
+}
+
+/// One normalized agent (top-level session or sub-agent).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Agent {
+    pub id: String,
+    /// Parent agent id; null for top-level sessions.
+    pub parent_id: Option<String>,
+    pub provider: Provider,
+    /// Display name derived from the first folder under WORKSPACE.
+    pub bot: String,
+    /// Sub-agent nickname (e.g. "Epicurus"); null for top-level sessions.
+    pub nickname: Option<String>,
+    pub state: AgentState,
+    /// One short line describing what the agent is doing.
+    pub current_activity: String,
+    /// Up to 20 redacted entries, newest last.
+    pub recent_log: Vec<LogEntry>,
+    pub tokens: Tokens,
+    pub model: Option<String>,
+    /// ISO-8601 UTC.
+    pub started_at: String,
+    /// ISO-8601 UTC of the last activity; null while live.
+    pub ended_at: Option<String>,
+
+    pub liveness: Liveness,
+    pub pid: Option<u32>,
+    pub cwd: String,
+    /// Path below the bot folder, e.g. "wt-sidebar-gaps".
+    pub worktree: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub git_branch: Option<String>,
+    pub agent_path: Option<String>,
+    pub depth: u32,
+    pub children: Vec<String>,
+    /// ISO-8601 UTC of the newest of: last rollout event, rollout mtime, DB updated_at.
+    pub last_activity_at: String,
+    pub last_activity_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RateWindow {
+    pub used_percent: f64,
+    pub window_minutes: u64,
+    pub resets_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Credits {
+    pub has_credits: Option<bool>,
+    pub unlimited: Option<bool>,
+    pub balance: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RateLimits {
+    pub provider: Provider,
+    pub plan_type: Option<String>,
+    /// Timestamp of the token_count event these limits were read from.
+    pub observed_at: String,
+    /// Window with `window_minutes == 10080`, regardless of primary/secondary label.
+    pub weekly: Option<RateWindow>,
+    /// Window with `window_minutes == 300`.
+    pub five_hour: Option<RateWindow>,
+    pub credits: Option<Credits>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StateCounts {
+    pub working: u32,
+    pub thinking: u32,
+    pub idle: u32,
+    pub done: u32,
+    pub error: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Counts {
+    /// Agents included in this summary (within the window, or live).
+    pub agents: u32,
+    /// All threads known to the sources, regardless of window.
+    pub threads_total: u32,
+    pub live: u32,
+    pub recent: u32,
+    pub by_state: StateCounts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BotSummary {
+    pub bot: String,
+    pub agents: u32,
+    pub live: u32,
+}
+
+/// A running agent process. Only pid, cwd and elapsed time; never the command line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProcessInfo {
+    pub provider: Provider,
+    pub pid: u32,
+    pub cwd: Option<String>,
+    pub elapsed_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SourceStatus {
+    pub provider: Provider,
+    pub ok: bool,
+    /// False off Linux or when /proc is unreadable; liveness then falls back to recent activity.
+    pub process_scan: bool,
+    pub error: Option<String>,
+}
+
+/// Body of `GET /summary` and of each `summary` event on `GET /events`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Summary {
+    pub schema_version: u32,
+    /// ISO-8601 UTC.
+    pub updated_at: String,
+    pub updated_at_ms: i64,
+    /// Weekly window used percent from the newest token_count event.
+    pub weekly_limit_percent: Option<f64>,
+    pub weekly_reset_at: Option<Timestamp>,
+    pub rate_limits: Option<RateLimits>,
+    pub counts: Counts,
+    pub bots: Vec<BotSummary>,
+    pub processes: Vec<ProcessInfo>,
+    /// Flat list, newest activity first. Build the tree with `parent_id` / `children`.
+    pub agents: Vec<Agent>,
+    pub sources: Vec<SourceStatus>,
+}
+
+/// Body of a `delta` event on `GET /events?delta=true`, sent after an initial full `summary`.
+///
+/// Apply it by replacing every global field, upserting `upserted` agents by `id`, dropping
+/// `removed` ids, then re-sorting agents by `last_activity_ms` desc, `id` asc.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SummaryDelta {
+    pub schema_version: u32,
+    pub updated_at: String,
+    pub updated_at_ms: i64,
+    pub weekly_limit_percent: Option<f64>,
+    pub weekly_reset_at: Option<Timestamp>,
+    pub rate_limits: Option<RateLimits>,
+    pub counts: Counts,
+    pub bots: Vec<BotSummary>,
+    pub processes: Vec<ProcessInfo>,
+    pub sources: Vec<SourceStatus>,
+    /// Agents that are new or changed since the previous event (full objects).
+    pub upserted: Vec<Agent>,
+    /// Ids of agents no longer present.
+    pub removed: Vec<String>,
+}
+
+/// Body of `GET /health`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Health {
+    pub ok: bool,
+    pub db_readable: bool,
+    pub sessions_dir: bool,
+    pub process_scan: bool,
+    pub now_ms: i64,
+    pub version: String,
+}
+
+/// JSON Schema for every wire type, as committed in `schema.json`.
+pub fn schema_json() -> String {
+    #[derive(JsonSchema)]
+    #[allow(dead_code)]
+    struct CodexLiveFeed {
+        summary: Summary,
+        summary_delta: SummaryDelta,
+        health: Health,
+    }
+    let schema = schemars::schema_for!(CodexLiveFeed);
+    let mut out = serde_json::to_string_pretty(&schema).expect("schema serializes");
+    out.push('\n');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCHEMA_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema.json");
+
+    #[test]
+    fn committed_schema_is_current() {
+        let generated = schema_json();
+        if std::env::var_os("UPDATE_SCHEMA").is_some() {
+            std::fs::write(SCHEMA_PATH, &generated).unwrap();
+            return;
+        }
+        let committed = std::fs::read_to_string(SCHEMA_PATH).unwrap_or_default();
+        assert_eq!(
+            committed, generated,
+            "schema.json is stale; run `UPDATE_SCHEMA=1 cargo test -p codex-live-types`"
+        );
+    }
+
+    #[test]
+    fn enums_serialize_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&Provider::Codex).unwrap(),
+            "\"codex\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentState::Thinking).unwrap(),
+            "\"thinking\""
+        );
+        assert_eq!(
+            serde_json::to_string(&LogKind::ToolResult).unwrap(),
+            "\"tool_result\""
+        );
+    }
+}

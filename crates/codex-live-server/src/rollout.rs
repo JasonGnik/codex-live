@@ -1,0 +1,798 @@
+//! Rollout JSONL boundary. Reads only the tail of a rollout and maps a whitelist of event
+//! types into typed data. User/developer/system messages, instructions and tool output text
+//! are never extracted; every emitted string passes through [`redact::clean`].
+
+use crate::redact::clean;
+use crate::state::LastEvent;
+use crate::time::{iso_from_ms, parse_iso_ms, timestamp_from_epoch};
+use codex_live_types::{Credits, LogEntry, LogKind, Provider, RateLimits, RateWindow};
+use regex::Regex;
+use serde_json::Value;
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::LazyLock;
+
+pub const TAIL_BYTES: u64 = 256 * 1024;
+pub const LOG_CAP: usize = 20;
+const DEDUPE_WINDOW_MS: i64 = 5_000;
+const WEEKLY_MINUTES: u64 = 10_080;
+const FIVE_HOUR_MINUTES: u64 = 300;
+const SAFE_ARG_KEYS: &[&str] = &["path", "file_path", "pattern", "query", "url", "workdir"];
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TokenUsage {
+    pub input: u64,
+    pub cached_input: u64,
+    pub output: u64,
+    pub reasoning: u64,
+    pub total: u64,
+    pub context_window: Option<u64>,
+    pub last_turn_input: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RateObservation {
+    pub at_ms: i64,
+    pub limits: RateLimits,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RolloutSummary {
+    pub log: Vec<LogEntry>,
+    pub last_event: LastEvent,
+    pub last_event_ms: Option<i64>,
+    /// Newest redacted text relevant to the current state (tool command, message, error).
+    pub last_text: Option<String>,
+    pub usage: Option<TokenUsage>,
+    pub rate: Option<RateObservation>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mtime_ms: Option<i64>,
+}
+
+/// True for `rollout-*.jsonl` file names; anything else is refused before opening.
+pub fn is_rollout_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
+}
+
+pub fn read_rollout(path: &Path) -> std::io::Result<RolloutSummary> {
+    if !is_rollout_file(path) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a rollout-*.jsonl file",
+        ));
+    }
+    let mut file = File::open(path)?;
+    let meta = file.metadata()?;
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64);
+    let len = meta.len();
+    let start = len.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut buf)?;
+    let text = String::from_utf8_lossy(&buf);
+    let body = if start > 0 {
+        text.split_once('\n').map(|(_, rest)| rest).unwrap_or("")
+    } else {
+        &text
+    };
+    let mut summary = parse_lines(body.lines());
+    summary.mtime_ms = mtime_ms;
+    Ok(summary)
+}
+
+struct Event {
+    ms: i64,
+    ts: String,
+    line_no: usize,
+    value: Value,
+}
+
+pub fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> RolloutSummary {
+    let mut events: Vec<Event> = lines
+        .enumerate()
+        .filter_map(|(line_no, line)| {
+            let value: Value = serde_json::from_str(line).ok()?;
+            let ms = parse_iso_ms(value.get("timestamp")?.as_str()?)?;
+            Some(Event {
+                ms,
+                ts: iso_from_ms(ms),
+                line_no,
+                value,
+            })
+        })
+        .collect();
+    events.sort_by_key(|e| (e.ms, e.line_no));
+
+    let mut acc = Accumulator::default();
+    for e in &events {
+        acc.apply(e);
+    }
+    acc.finish()
+}
+
+#[derive(Default)]
+struct Accumulator {
+    log: Vec<LogEntry>,
+    log_ms: Vec<i64>,
+    last_event: Option<LastEvent>,
+    last_event_ms: Option<i64>,
+    last_text: Option<String>,
+    pending_calls: HashSet<String>,
+    anonymous_pending: usize,
+    usage: Option<TokenUsage>,
+    rate: Option<RateObservation>,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+enum Step {
+    Log(LogKind, String),
+    Ignore,
+}
+
+impl Accumulator {
+    fn apply(&mut self, e: &Event) {
+        let kind = str_at(&e.value, &["type"]).unwrap_or_default();
+        let payload = e.value.get("payload").unwrap_or(&Value::Null);
+        let ptype = str_at(payload, &["type"]).unwrap_or_default();
+        let step = match kind {
+            "session_meta" => {
+                self.mark(e, LastEvent::None, None);
+                Step::Log(LogKind::SessionStart, "session started".into())
+            }
+            "turn_context" => self.turn_context(e, payload),
+            "event_msg" => self.event_msg(e, ptype, payload),
+            "response_item" => self.response_item(e, ptype, payload),
+            _ => Step::Ignore,
+        };
+        if let Step::Log(kind, text) = step {
+            self.push_log(e, kind, text);
+        }
+    }
+
+    fn mark(&mut self, e: &Event, event: LastEvent, text: Option<String>) {
+        if event != LastEvent::None || self.last_event.is_none() {
+            self.last_event = Some(event);
+        }
+        self.last_event_ms = Some(e.ms);
+        if text.is_some() {
+            self.last_text = text;
+        }
+    }
+
+    fn tool_started(&mut self, e: &Event, call_id: Option<&str>, text: &str) {
+        match call_id {
+            Some(id) => {
+                self.pending_calls.insert(id.to_string());
+            }
+            None => self.anonymous_pending += 1,
+        }
+        self.mark(e, LastEvent::ToolRunning, Some(text.to_string()));
+    }
+
+    fn tool_finished(&mut self, e: &Event, call_id: Option<&str>) {
+        let removed = call_id.is_some_and(|id| self.pending_calls.remove(id));
+        if !removed {
+            self.anonymous_pending = self.anonymous_pending.saturating_sub(1);
+        }
+        let still_running = !self.pending_calls.is_empty() || self.anonymous_pending > 0;
+        let event = if still_running {
+            LastEvent::ToolRunning
+        } else {
+            LastEvent::ToolFinished
+        };
+        self.mark(e, event, None);
+    }
+
+    fn turn_context(&mut self, e: &Event, p: &Value) -> Step {
+        let model = str_at(p, &["model"]).map(clean);
+        let effort = str_at(p, &["effort"]).map(clean);
+        if model.is_some() {
+            self.model = model.clone();
+        }
+        if effort.is_some() {
+            self.effort = effort.clone();
+        }
+        self.mark(e, LastEvent::AwaitingModel, None);
+        let text = match (model, effort) {
+            (Some(m), Some(eff)) => format!("turn · {m} ({eff})"),
+            (Some(m), None) => format!("turn · {m}"),
+            _ => "turn".into(),
+        };
+        Step::Log(LogKind::Turn, text)
+    }
+
+    fn event_msg(&mut self, e: &Event, ptype: &str, p: &Value) -> Step {
+        match ptype {
+            "token_count" => self.token_count(e, p),
+            "task_started" => {
+                self.mark(e, LastEvent::AwaitingModel, None);
+                Step::Log(LogKind::Turn, "task started".into())
+            }
+            "task_complete" => {
+                self.mark(e, LastEvent::TurnComplete, None);
+                Step::Log(LogKind::Complete, "task complete".into())
+            }
+            "turn_aborted" => {
+                let reason = str_at(p, &["reason"]).map(clean);
+                let text = match reason {
+                    Some(r) => format!("turn aborted: {r}"),
+                    None => "turn aborted".into(),
+                };
+                self.mark(e, LastEvent::Aborted, Some(text.clone()));
+                Step::Log(LogKind::Aborted, text)
+            }
+            "error" => {
+                let text = str_at(p, &["message"])
+                    .map(clean)
+                    .unwrap_or_else(|| "error".into());
+                self.mark(e, LastEvent::Error, Some(text.clone()));
+                Step::Log(LogKind::Error, text)
+            }
+            "stream_error" => {
+                let text = str_at(p, &["message"]).map(clean).unwrap_or_default();
+                Step::Log(LogKind::Error, format!("stream retry {text}").trim().into())
+            }
+            "agent_message" => match str_at(p, &["message"]) {
+                Some(m) => {
+                    let text = clean(m);
+                    self.mark(e, LastEvent::AssistantMessage, Some(text.clone()));
+                    Step::Log(LogKind::Message, text)
+                }
+                None => Step::Ignore,
+            },
+            "agent_reasoning" | "agent_reasoning_raw_content" => {
+                self.mark(e, LastEvent::Reasoning, None);
+                Step::Log(LogKind::Reasoning, "reasoning".into())
+            }
+            "exec_command_begin" => {
+                let text = clean(&format!("shell: {}", command_text(p.get("command"))));
+                self.tool_started(e, str_at(p, &["call_id"]), &text);
+                Step::Log(LogKind::Tool, text)
+            }
+            "exec_command_end" => {
+                self.tool_finished(e, str_at(p, &["call_id"]));
+                let code = p.get("exit_code").and_then(Value::as_i64);
+                Step::Log(LogKind::ToolResult, exit_text(code))
+            }
+            _ => Step::Ignore,
+        }
+    }
+
+    fn response_item(&mut self, e: &Event, ptype: &str, p: &Value) -> Step {
+        match ptype {
+            "message" if str_at(p, &["role"]) == Some("assistant") => {
+                let text = p
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .and_then(|parts| {
+                        parts.iter().find_map(|part| {
+                            matches!(str_at(part, &["type"]), Some("output_text" | "text"))
+                                .then(|| str_at(part, &["text"]))
+                                .flatten()
+                        })
+                    })
+                    .map(clean)
+                    .unwrap_or_default();
+                if text.is_empty() {
+                    return Step::Ignore;
+                }
+                self.mark(e, LastEvent::AssistantMessage, Some(text.clone()));
+                Step::Log(LogKind::Message, text)
+            }
+            "reasoning" => {
+                self.mark(e, LastEvent::Reasoning, None);
+                Step::Log(LogKind::Reasoning, "reasoning".into())
+            }
+            "function_call" => {
+                let name = str_at(p, &["name"]).unwrap_or("tool");
+                let args = str_at(p, &["arguments"]).unwrap_or_default();
+                let text = tool_text(name, &function_args_summary(args));
+                self.tool_started(e, str_at(p, &["call_id"]), &text);
+                Step::Log(LogKind::Tool, text)
+            }
+            "custom_tool_call" => {
+                let name = str_at(p, &["name"]).unwrap_or("tool");
+                let input = str_at(p, &["input"]).unwrap_or_default();
+                let text = tool_text(name, &patch_files(input));
+                self.tool_started(e, str_at(p, &["call_id"]), &text);
+                Step::Log(LogKind::Tool, text)
+            }
+            "local_shell_call" => {
+                let cmd = command_text(p.get("action").and_then(|a| a.get("command")));
+                let text = tool_text("shell", &cmd);
+                self.tool_started(e, str_at(p, &["call_id"]), &text);
+                Step::Log(LogKind::Tool, text)
+            }
+            "web_search_call" => {
+                self.mark(e, LastEvent::ToolFinished, Some("web_search".into()));
+                Step::Log(LogKind::Tool, "web_search".into())
+            }
+            "function_call_output" | "custom_tool_call_output" => {
+                self.tool_finished(e, str_at(p, &["call_id"]));
+                Step::Log(
+                    LogKind::ToolResult,
+                    exit_text(output_exit_code(p.get("output"))),
+                )
+            }
+            _ => Step::Ignore,
+        }
+    }
+
+    fn token_count(&mut self, e: &Event, p: &Value) -> Step {
+        if let Some(rl) = p.get("rate_limits").filter(|v| v.is_object()) {
+            if self.rate.as_ref().is_none_or(|r| r.at_ms <= e.ms) {
+                self.rate = Some(RateObservation {
+                    at_ms: e.ms,
+                    limits: parse_rate_limits(rl, &e.ts),
+                });
+            }
+        }
+        let Some(info) = p.get("info").filter(|v| v.is_object()) else {
+            return Step::Ignore;
+        };
+        let total = info.get("total_token_usage").unwrap_or(&Value::Null);
+        let usage = TokenUsage {
+            input: u64_at(total, "input_tokens"),
+            cached_input: u64_at(total, "cached_input_tokens"),
+            output: u64_at(total, "output_tokens"),
+            reasoning: u64_at(total, "reasoning_output_tokens"),
+            total: u64_at(total, "total_tokens"),
+            context_window: info.get("model_context_window").and_then(Value::as_u64),
+            last_turn_input: info
+                .get("last_token_usage")
+                .and_then(|l| l.get("input_tokens"))
+                .and_then(Value::as_u64),
+        };
+        let text = format!(
+            "tokens {} total ({} cached input)",
+            group(usage.total),
+            group(usage.cached_input)
+        );
+        self.usage = Some(usage);
+        self.mark(e, LastEvent::None, None);
+        if self.last_event == Some(LastEvent::None) {
+            self.last_event = Some(LastEvent::AwaitingModel);
+        }
+        Step::Log(LogKind::Tokens, text)
+    }
+
+    fn push_log(&mut self, e: &Event, kind: LogKind, text: String) {
+        if kind == LogKind::Tokens && self.log.last().is_some_and(|l| l.kind == LogKind::Tokens) {
+            self.log.pop();
+            self.log_ms.pop();
+        } else if let Some(i) = self.log.iter().rposition(|l| l.kind == kind) {
+            if self.log[i].text == text && e.ms - self.log_ms[i] <= DEDUPE_WINDOW_MS {
+                return;
+            }
+        }
+        self.log.push(LogEntry {
+            ts: e.ts.clone(),
+            kind,
+            text,
+        });
+        self.log_ms.push(e.ms);
+    }
+
+    fn finish(mut self) -> RolloutSummary {
+        let excess = self.log.len().saturating_sub(LOG_CAP);
+        self.log.drain(..excess);
+        RolloutSummary {
+            log: self.log,
+            last_event: self.last_event.unwrap_or(LastEvent::None),
+            last_event_ms: self.last_event_ms,
+            last_text: self.last_text,
+            usage: self.usage,
+            rate: self.rate,
+            model: self.model,
+            effort: self.effort,
+            mtime_ms: None,
+        }
+    }
+}
+
+fn parse_rate_limits(rl: &Value, observed_at: &str) -> RateLimits {
+    let windows: Vec<RateWindow> = ["primary", "secondary"]
+        .iter()
+        .filter_map(|k| rl.get(*k).filter(|w| w.is_object()))
+        .filter_map(|w| {
+            Some(RateWindow {
+                used_percent: w.get("used_percent")?.as_f64()?,
+                window_minutes: w.get("window_minutes")?.as_u64()?,
+                resets_at: w
+                    .get("resets_at")
+                    .and_then(Value::as_i64)
+                    .map(timestamp_from_epoch),
+            })
+        })
+        .collect();
+    let pick = |minutes| {
+        windows
+            .iter()
+            .find(|w| w.window_minutes == minutes)
+            .cloned()
+    };
+    let credits = rl
+        .get("credits")
+        .filter(|c| c.is_object())
+        .map(|c| Credits {
+            has_credits: c.get("has_credits").and_then(Value::as_bool),
+            unlimited: c.get("unlimited").and_then(Value::as_bool),
+            balance: c.get("balance").and_then(|b| match b {
+                Value::String(s) => Some(clean(s)),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            }),
+        });
+    RateLimits {
+        provider: Provider::Codex,
+        plan_type: str_at(rl, &["plan_type"]).map(clean),
+        observed_at: observed_at.to_string(),
+        weekly: pick(WEEKLY_MINUTES),
+        five_hour: pick(FIVE_HOUR_MINUTES),
+        credits,
+    }
+}
+
+fn tool_text(name: &str, detail: &str) -> String {
+    if detail.is_empty() {
+        clean(name)
+    } else {
+        clean(&format!("{name}: {detail}"))
+    }
+}
+
+/// Shell commands as a single line; `bash -lc "<script>"` shows just the script.
+fn command_text(cmd: Option<&Value>) -> String {
+    match cmd {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => {
+            let parts: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
+            match parts.as_slice() {
+                [_, flag, script] if matches!(*flag, "-c" | "-lc" | "-ic") => script.to_string(),
+                _ => parts.join(" "),
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// Only command-like or path-like argument keys are shown; free text such as `prompt`,
+/// `message` or `input` (which can carry prompts for sub-agents) is never included.
+fn function_args_summary(args: &str) -> String {
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(args) else {
+        return String::new();
+    };
+    for key in ["command", "cmd"] {
+        let cmd = command_text(map.get(key));
+        if !cmd.is_empty() {
+            return cmd;
+        }
+    }
+    SAFE_ARG_KEYS
+        .iter()
+        .filter_map(|k| {
+            map.get(*k)
+                .and_then(Value::as_str)
+                .map(|v| format!("{k}={v}"))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// For apply_patch-style inputs, list touched files only.
+fn patch_files(input: &str) -> String {
+    input
+        .lines()
+        .filter_map(|l| {
+            ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
+                .iter()
+                .find_map(|p| l.strip_prefix(p))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+static EXIT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)exit(?:ed with)? code:?\s*(-?\d+)").expect("valid regex"));
+
+fn output_exit_code(output: Option<&Value>) -> Option<i64> {
+    match output? {
+        Value::String(s) => match serde_json::from_str::<Value>(s) {
+            Ok(v @ Value::Object(_)) => output_exit_code(Some(&v)),
+            _ => EXIT_RE.captures(s).and_then(|c| c[1].parse().ok()),
+        },
+        Value::Object(map) => map
+            .get("metadata")
+            .and_then(|m| m.get("exit_code"))
+            .or_else(|| map.get("exit_code"))
+            .and_then(Value::as_i64),
+        _ => None,
+    }
+}
+
+fn exit_text(code: Option<i64>) -> String {
+    match code {
+        Some(c) => format!("exit {c}"),
+        None => "tool returned".into(),
+    }
+}
+
+fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
+    path.iter().try_fold(v, |v, k| v.get(*k))?.as_str()
+}
+
+fn u64_at(v: &Value, key: &str) -> u64 {
+    v.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+fn group(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn line(ts: &str, kind: &str, payload: Value) -> String {
+        json!({"timestamp": ts, "type": kind, "payload": payload}).to_string()
+    }
+
+    fn parse(lines: &[String]) -> RolloutSummary {
+        parse_lines(lines.iter().map(String::as_str))
+    }
+
+    fn token_count(ts: &str, total: u64, weekly_label: &str) -> String {
+        let weekly =
+            json!({"used_percent": 42.0, "window_minutes": 10080, "resets_at": 1796895398});
+        let five_hour =
+            json!({"used_percent": 7.0, "window_minutes": 300, "resets_at": 1796000000});
+        let (primary, secondary) = if weekly_label == "secondary" {
+            (five_hour, weekly)
+        } else {
+            (weekly, Value::Null)
+        };
+        line(
+            ts,
+            "event_msg",
+            json!({"type": "token_count",
+                "info": {"total_token_usage": {"input_tokens": 1000, "cached_input_tokens": 800,
+                    "output_tokens": 50, "reasoning_output_tokens": 20, "total_tokens": total},
+                    "last_token_usage": {"input_tokens": 300}, "model_context_window": 475000},
+                "rate_limits": {"primary": primary, "secondary": secondary, "plan_type": "pro",
+                    "credits": {"has_credits": false, "unlimited": false, "balance": "0"}}}),
+        )
+    }
+
+    #[test]
+    fn never_emits_user_developer_or_system_text() {
+        let lines = vec![
+            line(
+                "2026-12-04T10:00:00.000Z",
+                "session_meta",
+                json!({"id": "x", "base_instructions": {"text": "SECRET INSTRUCTIONS"}}),
+            ),
+            line(
+                "2026-12-04T10:00:01.000Z",
+                "response_item",
+                json!({"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "DEV PROMPT"}]}),
+            ),
+            line(
+                "2026-12-04T10:00:02.000Z",
+                "response_item",
+                json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "USER PROMPT"}]}),
+            ),
+            line(
+                "2026-12-04T10:00:03.000Z",
+                "response_item",
+                json!({"type": "message", "role": "system", "content": [{"type": "input_text", "text": "SYSTEM PROMPT"}]}),
+            ),
+            line(
+                "2026-12-04T10:00:04.000Z",
+                "event_msg",
+                json!({"type": "user_message", "message": "USER PROMPT"}),
+            ),
+            line(
+                "2026-12-04T10:00:05.000Z",
+                "response_item",
+                json!({"type": "function_call", "name": "spawn_agent", "arguments": "{\"prompt\":\"SUBAGENT PROMPT\",\"message\":\"HIDDEN\"}", "call_id": "c1"}),
+            ),
+            line(
+                "2026-12-04T10:00:06.000Z",
+                "response_item",
+                json!({"type": "function_call_output", "call_id": "c1", "output": "TOOL OUTPUT BODY"}),
+            ),
+            line(
+                "2026-12-04T10:00:07.000Z",
+                "response_item",
+                json!({"type": "reasoning", "summary": [{"type": "summary_text", "text": "PRIVATE REASONING"}]}),
+            ),
+        ];
+        let s = parse(&lines);
+        let dump = serde_json::to_string(&s.log).unwrap() + &format!("{:?}", s.last_text);
+        for needle in ["SECRET", "PROMPT", "HIDDEN", "OUTPUT BODY", "PRIVATE"] {
+            assert!(!dump.contains(needle), "leaked {needle}: {dump}");
+        }
+        assert!(s
+            .log
+            .iter()
+            .any(|l| l.kind == LogKind::Tool && l.text == "spawn_agent"));
+    }
+
+    #[test]
+    fn tool_calls_show_name_and_redacted_truncated_command() {
+        let args = json!({"command": ["bash", "-lc", format!("OPENAI_API_KEY=sk-live1234567890 curl -H 'Authorization: Bearer abc.def' https://api.example.com/{}", "p".repeat(100))]}).to_string();
+        let s = parse(&[line(
+            "2026-12-04T10:00:00.000Z",
+            "response_item",
+            json!({"type": "function_call", "name": "shell", "arguments": args, "call_id": "c1"}),
+        )]);
+        let entry = s.log.last().unwrap();
+        assert_eq!(entry.kind, LogKind::Tool);
+        assert!(
+            entry
+                .text
+                .starts_with("shell: OPENAI_API_KEY=[REDACTED] curl"),
+            "{}",
+            entry.text
+        );
+        assert!(!entry.text.contains("sk-live"));
+        assert!(entry.text.chars().count() <= 80);
+        assert_eq!(s.last_event, LastEvent::ToolRunning);
+    }
+
+    #[test]
+    fn assistant_message_is_first_80_chars() {
+        let msg = format!(
+            "Done. Pushed with token ghp_abcdefghijklmnop1234 and {}",
+            "z".repeat(200)
+        );
+        let s = parse(&[line(
+            "2026-12-04T10:00:00.000Z",
+            "response_item",
+            json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": msg}]}),
+        )]);
+        let entry = s.log.last().unwrap();
+        assert_eq!(entry.kind, LogKind::Message);
+        assert!(entry.text.chars().count() <= 80);
+        assert!(entry
+            .text
+            .starts_with("Done. Pushed with token gh_[REDACTED]"));
+        assert_eq!(s.last_event, LastEvent::AssistantMessage);
+    }
+
+    #[test]
+    fn pending_tool_survives_token_count_until_output() {
+        let call = line(
+            "2026-12-04T10:00:00.000Z",
+            "response_item",
+            json!({"type": "function_call", "name": "shell", "arguments": "{\"command\":[\"cargo\",\"test\"]}", "call_id": "c1"}),
+        );
+        let tc = token_count("2026-12-04T10:00:01.000Z", 1050, "primary");
+        let out = line(
+            "2026-12-04T10:00:09.000Z",
+            "response_item",
+            json!({"type": "function_call_output", "call_id": "c1", "output": "Exit code: 101\nOutput: lots"}),
+        );
+        let running = parse(&[call.clone(), tc.clone()]);
+        assert_eq!(running.last_event, LastEvent::ToolRunning);
+        assert_eq!(running.last_text.as_deref(), Some("shell: cargo test"));
+        let finished = parse(&[call, tc, out]);
+        assert_eq!(finished.last_event, LastEvent::ToolFinished);
+        assert_eq!(finished.log.last().unwrap().text, "exit 101");
+    }
+
+    #[test]
+    fn weekly_window_is_chosen_by_minutes_not_label() {
+        let s = parse(&[token_count("2026-12-04T10:00:00.000Z", 1050, "secondary")]);
+        let rl = s.rate.unwrap().limits;
+        let weekly = rl.weekly.unwrap();
+        assert_eq!(weekly.window_minutes, 10080);
+        assert_eq!(weekly.used_percent, 42.0);
+        assert_eq!(weekly.resets_at.unwrap().epoch, 1796895398);
+        assert_eq!(rl.five_hour.unwrap().used_percent, 7.0);
+    }
+
+    #[test]
+    fn usage_splits_cached_and_uncached() {
+        let s = parse(&[token_count("2026-12-04T10:00:00.000Z", 1050, "primary")]);
+        let u = s.usage.unwrap();
+        assert_eq!(
+            (u.input, u.cached_input, u.output, u.reasoning),
+            (1000, 800, 50, 20)
+        );
+        assert_eq!(u.last_turn_input, Some(300));
+    }
+
+    #[test]
+    fn unsorted_lines_are_ordered_by_timestamp() {
+        let s = parse(&[
+            token_count("2026-12-04T10:00:05.000Z", 2000, "primary"),
+            token_count("2026-12-04T10:00:01.000Z", 1000, "primary"),
+        ]);
+        assert_eq!(s.usage.unwrap().total, 2000);
+    }
+
+    #[test]
+    fn errors_and_aborts_set_last_event() {
+        let err = line(
+            "2026-12-04T10:00:00.000Z",
+            "event_msg",
+            json!({"type": "error", "message": "stream disconnected password=hunter2"}),
+        );
+        let s = parse(&[err]);
+        assert_eq!(s.last_event, LastEvent::Error);
+        assert!(!s.last_text.unwrap().contains("hunter2"));
+        let ab = line(
+            "2026-12-04T10:00:00.000Z",
+            "event_msg",
+            json!({"type": "turn_aborted", "reason": "interrupted"}),
+        );
+        assert_eq!(parse(&[ab]).last_event, LastEvent::Aborted);
+    }
+
+    #[test]
+    fn duplicate_message_from_event_and_response_item_is_logged_once() {
+        let a = line(
+            "2026-12-04T10:00:00.000Z",
+            "event_msg",
+            json!({"type": "agent_message", "message": "All tests pass."}),
+        );
+        let b = line(
+            "2026-12-04T10:00:00.100Z",
+            "response_item",
+            json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "All tests pass."}]}),
+        );
+        assert_eq!(parse(&[a, b]).log.len(), 1);
+    }
+
+    #[test]
+    fn apply_patch_lists_files_only() {
+        let s = parse(&[line(
+            "2026-12-04T10:00:00.000Z",
+            "response_item",
+            json!({"type": "custom_tool_call", "name": "apply_patch", "call_id": "p", "input": "*** Begin Patch\n*** Update File: src/main.rs\n+let key = \"sk-secret\";\n*** Add File: README.md\n*** End Patch"}),
+        )]);
+        assert_eq!(s.log[0].text, "apply_patch: src/main.rs, README.md");
+    }
+
+    #[test]
+    fn log_is_capped_newest_last() {
+        let lines: Vec<String> = (0..30)
+            .map(|i| {
+                line(
+                    &format!("2026-12-04T10:00:{i:02}.000Z"),
+                    "event_msg",
+                    json!({"type": "agent_message", "message": format!("msg {i}")}),
+                )
+            })
+            .collect();
+        let s = parse(&lines);
+        assert_eq!(s.log.len(), LOG_CAP);
+        assert_eq!(s.log.last().unwrap().text, "msg 29");
+    }
+
+    #[test]
+    fn refuses_non_rollout_files() {
+        assert!(read_rollout(Path::new("/home/box/.codex/auth.json")).is_err());
+        assert!(!is_rollout_file(Path::new("runs/p/t/prompt.md")));
+    }
+}

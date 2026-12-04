@@ -1,0 +1,17 @@
+/target/
+**/*.rs.bk
+*.swp
+.DS_Store
+.idea/
+.vscode/
+.env
+.env.*
+
+# Never commit real Codex state or credentials; only the sanitized fixtures/ are tracked.
+auth.json
+state_*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+!fixtures/state_fixture.sqlite
+rollout-*.jsonl
+!fixtures/sessions/rollout-*.jsonl
