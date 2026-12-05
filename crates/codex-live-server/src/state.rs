@@ -77,6 +77,7 @@ pub fn current_activity(
             (_, Some(t)) => format!("error: {}", crate::redact::clean(t)),
             _ => "error".into(),
         },
+        AgentState::Unknown => "idle for a while".into(),
     }
 }
 

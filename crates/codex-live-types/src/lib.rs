@@ -18,6 +18,8 @@ pub enum Provider {
     Claude,
     Gemini,
     Grok,
+    #[serde(other)]
+    Unknown,
 }
 
 /// Where the session was observed. Local files are `cli`. A cloud API or
@@ -30,6 +32,8 @@ pub enum SessionOrigin {
     #[default]
     Cli,
     Cloud,
+    #[serde(other)]
+    Unknown,
 }
 
 impl SessionOrigin {
@@ -50,6 +54,8 @@ pub enum Attention {
     Finished,
     Error,
     NeedsYou,
+    #[serde(other)]
+    Unknown,
 }
 
 /// Where a plan or checklist item sits. Providers that do not record a plan send no steps.
@@ -59,6 +65,8 @@ pub enum StepStatus {
     Done,
     Current,
     Todo,
+    #[serde(other)]
+    Unknown,
 }
 
 /// One checklist line. `label` is a short redacted step, never a prompt.
@@ -82,6 +90,8 @@ pub enum AgentState {
     Done,
     /// Ended with an error event or an aborted turn.
     Error,
+    #[serde(other)]
+    Unknown,
 }
 
 impl AgentState {
@@ -93,6 +103,7 @@ impl AgentState {
             Self::Idle => "idle",
             Self::Done => "done",
             Self::Error => "error",
+            Self::Unknown => "idle",
         }
     }
 }
@@ -106,6 +117,8 @@ pub enum Liveness {
     /// Not live, but touched within the recent threshold (default 10 min).
     Recent,
     Inactive,
+    #[serde(other)]
+    Unknown,
 }
 
 /// A point in time as both epoch seconds and ISO-8601 UTC.
@@ -128,8 +141,6 @@ pub enum LogKind {
     Complete,
     Aborted,
     Error,
-    /// One cloud run: what it pushed, and how it ended. The client prints the text as written.
-    Activity,
     /// The run began. The client prints "Starting up…".
     Start,
     Read,
@@ -147,6 +158,8 @@ pub enum LogKind {
     Finish,
     /// Waiting on a person. The client prints "Needs you: {text}".
     Ask,
+    #[serde(other)]
+    Unknown,
 }
 
 /// One redacted, truncated line of agent activity. Never contains prompt or instruction text.
@@ -169,6 +182,8 @@ pub enum TokenSource {
     /// Only the DB `tokens_used` total was available; breakdown fields are 0.
     DbTotal,
     None,
+    #[serde(other)]
+    Unknown,
 }
 
 /// Cumulative token counts for one session. Counts only, never prices.
@@ -477,5 +492,67 @@ mod tests {
             serde_json::to_string(&StepStatus::Current).unwrap(),
             "\"current\""
         );
+    }
+
+    #[test]
+    fn summary_tolerates_unknown_wire_enums() {
+        let json = r#"{
+          "schema_version": 5,
+          "updated_at": "2026-12-05T18:00:00.000Z",
+          "updated_at_ms": 1,
+          "counts": {
+            "agents": 1,
+            "threads_total": 0,
+            "live": 0,
+            "recent": 0,
+            "by_state": { "working": 0, "thinking": 0, "idle": 1, "done": 0, "error": 0 }
+          },
+          "bots": [],
+          "processes": [],
+          "sources": [],
+          "rate_limits": [],
+          "agents": [{
+            "id": "grok:bc-x",
+            "provider": "future_provider",
+            "source": "future_source",
+            "bot": "Grok Build",
+            "state": "future_state",
+            "status": "idle",
+            "current_activity": "idle",
+            "plain_activity": "idle",
+            "steps": [],
+            "attention": "future_attention",
+            "recent_log": [{
+              "ts": "2026-12-05T18:00:00.000Z",
+              "kind": "future_log_kind",
+              "text": "safe"
+            }],
+            "tokens": {
+              "cached_input": 0,
+              "uncached_input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "total": 0,
+              "source": "future_token_source",
+              "new_tokens": 0
+            },
+            "started_at": "2026-12-05T18:00:00.000Z",
+            "liveness": "future_liveness",
+            "cwd": "",
+            "depth": 0,
+            "children": [],
+            "last_activity_at": "2026-12-05T18:00:00.000Z",
+            "last_activity_ms": 1
+          }]
+        }"#;
+        let summary: Summary = serde_json::from_str(json).unwrap();
+        let agent = &summary.agents[0];
+        assert_eq!(agent.provider, Provider::Unknown);
+        assert_eq!(agent.source, SessionOrigin::Unknown);
+        assert_eq!(agent.state, AgentState::Unknown);
+        assert_eq!(agent.attention, Attention::Unknown);
+        assert_eq!(agent.liveness, Liveness::Unknown);
+        assert_eq!(agent.tokens.source, TokenSource::Unknown);
+        assert_eq!(agent.recent_log[0].kind, LogKind::Unknown);
     }
 }

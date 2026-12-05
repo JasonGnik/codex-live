@@ -2869,7 +2869,9 @@ async function checkCloudStatus(ctx) {
   if (working.status !== "working" || working.children?.length || working.parent_id) throw new Error("working cloud agent is a helper");
   if (working.started_at !== "2026-12-04T21:35:00.000Z") throw new Error(`started_at ${working.started_at}`);
   const logText = (working.recent_log ?? []).map((line) => line.text).join("\n");
-  if (!logText.includes("Editing src/app.ts · Still running") || !logText.includes("No changes pushed · Finished in 14 min")) throw new Error(logText);
+  const liveRow = (working.recent_log ?? []).at(-1);
+  if (liveRow?.kind !== "edit" || liveRow?.text !== "src/app.ts") throw new Error(JSON.stringify(liveRow));
+  if (!logText.includes("Finished · No changes pushed · Finished in 14 min")) throw new Error(logText);
   if ((working.recent_log ?? []).length !== 2) throw new Error(`working log rows ${working.recent_log?.length}`);
   if (logText.includes("must never") || logText.includes("Do not copy")) throw new Error(logText);
   const done = agentById(summary, "grok:bc-done");
@@ -2881,9 +2883,9 @@ async function checkCloudStatus(ctx) {
   }
   const doneLog = (done.recent_log ?? []).map((line) => `${line.kind}:${line.text}`).join(" | ");
   if ((done.recent_log ?? []).length !== 1) throw new Error(doneLog);
-  if (!doneLog.includes("activity:Check the cloud run clock on the device.")) throw new Error(doneLog);
+  if (!doneLog.includes("finish:Finished · Check the cloud run clock on the device.")) throw new Error(doneLog);
   if (!doneLog.includes("Fill the cloud log from the run list.")) throw new Error(doneLog);
-  if (!doneLog.includes("Keep the finished duration on the tile. · Finished in 14 min")) throw new Error(doneLog);
+  if (!doneLog.includes("Finished in 14 min")) throw new Error(doneLog);
   if (done.goal !== "Show the cloud run on the device") throw new Error(done.goal ?? "missing goal");
   const failed = agentById(summary, "grok:bc-error");
   if (failed.state !== "error" || failed.liveness !== "inactive" || failed.plain_activity !== "Run failed") {

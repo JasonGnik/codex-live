@@ -1245,11 +1245,8 @@ fn run_log(
             subjects: subjects.get(&run.id).cloned().unwrap_or_default(),
             step: steps.get(&run.id).map(|(_, label)| label.clone()),
         };
-        lines.push(log_line(
-            at,
-            LogKind::Activity,
-            &cloud_activity::summary_line(&summary),
-        ));
+        let (kind, text) = cloud_activity::legacy_log_entry(&summary);
+        lines.push(log_line(at, kind, &text));
     }
     if lines.len() > MAX_LOG_LINES {
         lines = lines.split_off(lines.len() - MAX_LOG_LINES);
@@ -1566,14 +1563,13 @@ mod tests {
         assert_eq!(working.started_at, "2026-12-04T21:35:00.000Z");
         assert!(working.ended_at.is_none());
         assert_eq!(working.recent_log.len(), 2, "one row per run");
-        assert_eq!(
-            working.recent_log.last().map(|line| line.text.as_str()),
-            Some("Editing src/app.ts · Still running")
-        );
-        assert!(working
-            .recent_log
-            .iter()
-            .any(|line| line.text == "No changes pushed · Finished in 14 min"));
+        let live_row = working.recent_log.last().unwrap();
+        assert_eq!(live_row.kind, LogKind::Edit);
+        assert_eq!(live_row.text, "src/app.ts");
+        assert!(working.recent_log.iter().any(|line| {
+            line.kind == LogKind::Finish
+                && line.text.starts_with("Finished · No changes pushed · Finished in 14 min")
+        }));
         assert_eq!(working.tokens.cached_input, 42600);
         assert_eq!(working.tokens.output, 3110);
         assert_eq!(working.tokens.total, 76390);
@@ -1595,10 +1591,12 @@ mod tests {
         assert_eq!(done.started_at, "2026-12-04T21:35:50.000Z");
         assert_eq!(done.ended_at.as_deref(), Some("2026-12-04T21:49:50.000Z"));
         assert_eq!(done.recent_log.len(), 1, "one row for the finished run");
-        assert_eq!(
-            done.recent_log.last().map(|line| line.text.as_str()),
-            Some("Check the cloud run clock on the device. · Fill the cloud log from the run list. · Keep the finished duration on the tile. · Finished in 14 min")
+        let done_row = done.recent_log.last().unwrap();
+        assert_eq!(done_row.kind, LogKind::Finish);
+        assert!(
+            done_row.text.starts_with("Finished · Check the cloud run clock on the device.")
         );
+        assert!(done_row.text.contains("Finished in 14 min"));
         assert_eq!(
             done.goal.as_deref(),
             Some("Show the cloud run on the device")
@@ -1614,7 +1612,7 @@ mod tests {
         assert!(err
             .recent_log
             .iter()
-            .any(|line| line.text == "No changes pushed · Failed"));
+            .any(|line| line.kind == LogKind::Error && line.text == "Failed"));
         let archived = by("grok:bc-archived");
         assert_eq!(archived.state, AgentState::Done);
         assert_eq!(archived.plain_activity, "Archived");
@@ -1693,6 +1691,11 @@ mod tests {
         );
         assert!(usage_hits >= 1);
         assert!(src.health().warning.is_none());
+        let wire = serde_json::to_string(&snap.agents).unwrap();
+        assert!(
+            !wire.contains("\"activity\""),
+            "summary must not emit the activity log kind"
+        );
     }
 
     #[test]
@@ -2065,9 +2068,10 @@ mod tests {
             .find(|agent| agent.id == "grok:bc-feed")
             .unwrap();
         assert!(
-            feed.recent_log
-                .iter()
-                .any(|line| line.text.starts_with("No changes pushed")),
+            feed.recent_log.iter().any(|line| {
+                line.kind == LogKind::Finish
+                    && line.text.starts_with("Finished · No changes pushed")
+            }),
             "feed branch had no commits in the window"
         );
         let urls = github.urls.lock().unwrap().clone();

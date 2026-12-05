@@ -95,6 +95,7 @@ fn fill_counts(agents: &[Agent], threads_total: u32) -> (Counts, Vec<BotSummary>
             AgentState::Idle => s.idle += 1,
             AgentState::Done => s.done += 1,
             AgentState::Error => s.error += 1,
+            AgentState::Unknown => s.idle += 1,
         }
         let live = a.liveness == Liveness::Live;
         counts.live += u32::from(live);

@@ -224,6 +224,12 @@
       "description": "What the agent is doing right now, derived from rollout events plus process liveness.",
       "oneOf": [
         {
+          "type": "string",
+          "enum": [
+            "unknown"
+          ]
+        },
+        {
           "description": "Live, and the last event is a tool call / command still in progress.",
           "type": "string",
           "enum": [
@@ -267,7 +273,8 @@
         "none",
         "finished",
         "error",
-        "needs_you"
+        "needs_you",
+        "unknown"
       ]
     },
     "BotSummary": {
@@ -399,7 +406,8 @@
         {
           "type": "string",
           "enum": [
-            "inactive"
+            "inactive",
+            "unknown"
           ]
         },
         {
@@ -467,14 +475,8 @@
             "search",
             "deploy",
             "plan",
-            "finish"
-          ]
-        },
-        {
-          "description": "One cloud run: what it pushed, and how it ended. The client prints the text as written.",
-          "type": "string",
-          "enum": [
-            "activity"
+            "finish",
+            "unknown"
           ]
         },
         {
@@ -532,7 +534,8 @@
         "codex",
         "claude",
         "gemini",
-        "grok"
+        "grok",
+        "unknown"
       ]
     },
     "RateLimits": {
@@ -622,7 +625,8 @@
       "type": "string",
       "enum": [
         "cli",
-        "cloud"
+        "cloud",
+        "unknown"
       ]
     },
     "SourceStatus": {
@@ -718,7 +722,8 @@
       "enum": [
         "done",
         "current",
-        "todo"
+        "todo",
+        "unknown"
       ]
     },
     "Summary": {
@@ -915,7 +920,8 @@
         {
           "type": "string",
           "enum": [
-            "none"
+            "none",
+            "unknown"
           ]
         },
         {

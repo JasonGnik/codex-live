@@ -6,6 +6,7 @@
 //! text, thinking, diffs, and the run result never leave here.
 
 use crate::time::parse_iso_ms;
+use codex_live_types::LogKind;
 use serde_json::Value;
 
 /// What one follow-up did, already reduced to safe strings.
@@ -60,6 +61,7 @@ pub fn run_window_end(
 }
 
 /// One log row: the subjects (or the current step, or "No changes pushed") and the outcome.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn summary_line(run: &CloudRunSummary) -> String {
     let outcome = outcome_text(run.outcome);
     let work = if run.subjects.is_empty() {
@@ -74,6 +76,47 @@ pub fn summary_line(run: &CloudRunSummary) -> String {
         run.subjects.join(" · ")
     };
     format!("{work} · {outcome}")
+}
+
+/// Maps a cloud run row onto kinds already-shipped apps understand.
+pub fn legacy_log_entry(run: &CloudRunSummary) -> (LogKind, String) {
+    match run.outcome {
+        RunOutcome::StillRunning => step_to_legacy(run.step.as_deref()),
+        RunOutcome::Failed => (LogKind::Error, outcome_text(RunOutcome::Failed)),
+        RunOutcome::Cancelled => (LogKind::Finish, outcome_text(RunOutcome::Cancelled)),
+        RunOutcome::Finished { duration_ms } => {
+            let subjects = if run.subjects.is_empty() {
+                "No changes pushed".to_string()
+            } else {
+                run.subjects.join(" · ")
+            };
+            (
+                LogKind::Finish,
+                format!("Finished · {subjects} · {}", finished_in(duration_ms)),
+            )
+        }
+    }
+}
+
+fn step_to_legacy(step: Option<&str>) -> (LogKind, String) {
+    let label = step.unwrap_or("");
+    if let Some(path) = label.strip_prefix("Editing ") {
+        return (LogKind::Edit, path.to_string());
+    }
+    if let Some(path) = label.strip_prefix("Reading ") {
+        return (LogKind::Read, path.to_string());
+    }
+    if let Some(rest) = label.strip_prefix("Running ") {
+        return (LogKind::Run, rest.to_string());
+    }
+    if let Some(rest) = label.strip_prefix("Ran ") {
+        return (LogKind::Run, rest.to_string());
+    }
+    if label.is_empty() {
+        (LogKind::Start, "Started a run".into())
+    } else {
+        (LogKind::Run, label.to_string())
+    }
 }
 
 pub fn outcome_text(outcome: RunOutcome) -> String {
@@ -690,6 +733,21 @@ mod tests {
         let end = run_window_end(start, Some(18 * 60_000), None, false, 0);
         let subjects = subjects_in_window(&points, start, end);
         assert_eq!(subjects, vec!["Check the cloud run clock on the device."]);
+    }
+
+    #[test]
+    fn legacy_finish_row_matches_shipped_apps() {
+        let summary = CloudRunSummary {
+            at_ms: 0,
+            outcome: RunOutcome::Finished {
+                duration_ms: Some(840_000),
+            },
+            subjects: vec!["Alpha".into(), "Beta".into()],
+            step: None,
+        };
+        let (kind, text) = legacy_log_entry(&summary);
+        assert_eq!(kind, LogKind::Finish);
+        assert!(text.starts_with("Finished · Alpha · Beta · Finished in 14 min"));
     }
 
     #[test]

@@ -215,6 +215,7 @@ fn class_for(provider: Provider, name: &str) -> Class {
             "approval" | "request_user_input" | "ask_user" => Class::Approval,
             _ => Class::Other,
         },
+        Provider::Unknown => Class::Other,
     }
 }
 
@@ -418,8 +419,8 @@ fn map_activity(kind: LogKind, text: &str) -> Option<(LogKind, String)> {
         | LogKind::Deploy
         | LogKind::Plan
         | LogKind::Finish
-        | LogKind::Ask
-        | LogKind::Activity => Some((kind, text.to_string())),
+        | LogKind::Ask => Some((kind, text.to_string())),
+        LogKind::Unknown => None,
         LogKind::SessionStart => Some((LogKind::Start, String::new())),
         LogKind::Complete => Some((LogKind::Finish, String::new())),
         LogKind::Error => Some((LogKind::Error, text.to_string())),
