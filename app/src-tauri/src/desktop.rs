@@ -162,6 +162,10 @@ fn hide_panel(window: &WebviewWindow) -> bool {
     true
 }
 
+// `panel!` expands to `impl NSObjectProtocol` and looks that trait up here.
+#[cfg(target_os = "macos")]
+use tauri_nspanel::objc2_foundation::NSObjectProtocol;
+
 #[cfg(target_os = "macos")]
 tauri_nspanel::panel! {
     LiveWidget {
