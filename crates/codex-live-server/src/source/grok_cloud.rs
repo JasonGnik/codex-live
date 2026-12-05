@@ -1140,15 +1140,6 @@ fn parse_listed(v: &Value) -> Option<Listed> {
     })
 }
 
-/// A short name is its own tile (`Grok Build · Sidebar`). A prompt-like name is
-/// dropped and the repo short name is used instead, then `Grok Build`.
-fn cloud_bot(name: Option<&str>, repo: Option<String>) -> String {
-    if let Some(name) = name.map(str::trim).filter(|n| safe_label(n)) {
-        return format!("Grok Build · {name}");
-    }
-    repo.unwrap_or_else(|| "Grok Build".to_string())
-}
-
 fn cloud_task_title(name: Option<&str>, goal: Option<&str>) -> Option<String> {
     if let Some(name) = name.map(str::trim).filter(|n| safe_label(n)) {
         return Some(name.to_string());

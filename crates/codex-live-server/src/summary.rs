@@ -653,7 +653,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn cloud_children_merge_into_local_bot_with_same_name() {
         let bots = BotMap::defaults();
         let req = SnapshotRequest {
@@ -688,9 +687,7 @@ mod tests {
         assert_eq!(tops.len(), 1, "one top-level Grokagatchi row");
         assert_eq!(tops[0].id, "grok:session-local");
         assert!(tops[0].children.iter().any(|id| id == "grok:bc-merge"));
-        assert!(agents
-            .iter()
-            .all(|a| a.id.starts_with("cloud:hub:") == false));
+        assert!(agents.iter().all(|a| !a.id.starts_with("cloud:hub:")));
     }
 
     #[test]
