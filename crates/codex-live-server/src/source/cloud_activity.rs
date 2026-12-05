@@ -35,6 +35,30 @@ pub struct CommitPoint {
     pub subject: String,
 }
 
+/// Extra time after a terminal run's clock so a late push still lands in the window.
+pub const RUN_END_GRACE_MS: i64 = 60_000;
+
+/// End of the run window for matching commits. Live runs use `now_ms`.
+pub fn run_window_end(
+    start_ms: i64,
+    duration_ms: Option<i64>,
+    updated_ms: Option<i64>,
+    live: bool,
+    now_ms: i64,
+) -> i64 {
+    if live {
+        return now_ms;
+    }
+    let mut end = start_ms;
+    if let Some(dur) = duration_ms {
+        end = end.max(start_ms.saturating_add(dur.max(0)));
+    }
+    if let Some(updated) = updated_ms {
+        end = end.max(updated);
+    }
+    end.saturating_add(RUN_END_GRACE_MS)
+}
+
 /// One log row: the subjects (or the current step, or "No changes pushed") and the outcome.
 pub fn summary_line(run: &CloudRunSummary) -> String {
     let outcome = outcome_text(run.outcome);
@@ -365,18 +389,21 @@ pub fn commit_points(body: &Value) -> Vec<CommitPoint> {
 fn one_commit(value: &Value) -> Option<CommitPoint> {
     let message = value.pointer("/commit/message")?.as_str()?;
     let subject = safe_line(message, 72)?;
-    let date = value
+    let author_ms = value
+        .pointer("/commit/author/date")
+        .and_then(|d| d.as_str())
+        .and_then(parse_iso_ms);
+    let committer_ms = value
         .pointer("/commit/committer/date")
         .and_then(|d| d.as_str())
-        .or_else(|| {
-            value
-                .pointer("/commit/author/date")
-                .and_then(|d| d.as_str())
-        })?;
-    Some(CommitPoint {
-        at_ms: parse_iso_ms(date)?,
-        subject,
-    })
+        .and_then(parse_iso_ms);
+    let at_ms = match (author_ms, committer_ms) {
+        (Some(a), Some(c)) => a.min(c),
+        (Some(a), None) => a,
+        (None, Some(c)) => c,
+        (None, None) => return None,
+    };
+    Some(CommitPoint { at_ms, subject })
 }
 
 /// Subjects whose committer time is inside `[start_ms, end_ms]`, oldest first, at most three.
@@ -463,7 +490,9 @@ impl RepoRef {
     pub fn commits_url(&self, base: &str) -> String {
         format!(
             "{base}/repos/{}/{}/commits?sha={}&per_page=20",
-            self.owner, self.repo, self.branch
+            self.owner,
+            self.repo,
+            encode_query_component(&self.branch)
         )
     }
 
@@ -471,6 +500,23 @@ impl RepoRef {
         self.pr
             .map(|n| format!("{base}/repos/{}/{}/pulls/{n}", self.owner, self.repo))
     }
+}
+
+fn encode_query_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => {
+                out.push('%');
+                out.push(char::from_digit((byte >> 4) as u32, 16).unwrap_or('0'));
+                out.push(char::from_digit((byte & 0xf) as u32, 16).unwrap_or('0'));
+            }
+        }
+    }
+    out
 }
 
 fn parse_repo(url: &str) -> Option<(String, String)> {
@@ -519,6 +565,7 @@ fn safe_branch(branch: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::cloud_http::{GithubGet, UreqGithub};
 
     const LEAK: &str = "PROMPT_LEAK";
 
@@ -561,6 +608,88 @@ mod tests {
         let npm = ran_line("npm run build -- PROMPT_LEAK");
         assert_eq!(npm, "Ran npm run");
         assert!(!npm.contains(LEAK));
+    }
+
+    #[test]
+    #[ignore = "live GitHub; run with GH_TOKEN or GITHUB_TOKEN set"]
+    fn live_github_security_branch_commits_fit_run_window() {
+        let token = std::env::var("GH_TOKEN")
+            .or_else(|_| std::env::var("GITHUB_TOKEN"))
+            .expect("GH_TOKEN");
+        assert!(!token.trim().is_empty());
+        let repo = RepoRef {
+            owner: "JasonGnik".into(),
+            repo: "grokagatchi".into(),
+            branch: "cursor/security-feed-boundary-401e".into(),
+            pr: None,
+        };
+        let github = UreqGithub::new();
+        let url = repo.commits_url("https://api.github.com");
+        let resp = github.get(&url, Some(token.trim()));
+        assert_eq!(resp.status, 200, "github status");
+        let body: Value = serde_json::from_str(&resp.body).expect("commits json");
+        let points = commit_points(&body);
+        let start = parse_iso_ms("2026-12-05T16:49:40Z").unwrap();
+        let end = run_window_end(start, Some(18 * 60_000), None, false, 0);
+        let subjects = subjects_in_window(&points, start, end);
+        assert!(
+            subjects.iter().any(|s| s.contains("RunLine")),
+            "live commits: {subjects:?}"
+        );
+        let line = summary_line(&CloudRunSummary {
+            at_ms: end,
+            outcome: RunOutcome::Finished {
+                duration_ms: Some(18 * 60_000),
+            },
+            subjects: subjects.clone(),
+            step: None,
+        });
+        assert!(!line.contains("No changes pushed"));
+        eprintln!("{line}");
+    }
+
+    #[test]
+    fn recorded_security_branch_run_is_not_empty() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/cloud/github/commits-security-401e.json");
+        let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let points = commit_points(&body);
+        assert!(
+            points.iter().any(|point| point.subject.contains("RunLine")),
+            "fixture must include eda0a44"
+        );
+        let start = parse_iso_ms("2026-12-05T16:49:40Z").unwrap();
+        let end = run_window_end(start, Some(18 * 60_000), None, false, 0);
+        let subjects = subjects_in_window(&points, start, end);
+        assert!(
+            subjects.iter().any(|subject| subject.contains("RunLine")),
+            "expected the 18 min security run to list eda0a44, got {subjects:?}"
+        );
+        let repo = RepoRef {
+            owner: "JasonGnik".into(),
+            repo: "grokagatchi".into(),
+            branch: "cursor/security-feed-boundary-401e".into(),
+            pr: None,
+        };
+        assert!(repo
+            .commits_url("https://api.github.com")
+            .contains("sha=cursor%2fsecurity-feed-boundary-401e"));
+    }
+
+    #[test]
+    fn rebased_commit_matches_on_author_time() {
+        let body = serde_json::json!([{
+            "commit": {
+                "message": "Check the cloud run clock on the device.",
+                "author": {"date": "2026-12-05T16:49:40Z"},
+                "committer": {"date": "2026-12-05T17:39:43Z"}
+            }
+        }]);
+        let points = commit_points(&body);
+        let start = parse_iso_ms("2026-12-05T16:49:40Z").unwrap();
+        let end = run_window_end(start, Some(18 * 60_000), None, false, 0);
+        let subjects = subjects_in_window(&points, start, end);
+        assert_eq!(subjects, vec!["Check the cloud run clock on the device."]);
     }
 
     #[test]

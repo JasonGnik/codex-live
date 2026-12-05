@@ -544,7 +544,11 @@ impl GrokCloudSource {
                 let cached = branch_commits
                     .get(&repo.key())
                     .is_some_and(|(at, _)| now.saturating_sub(*at) < 60_000);
-                if !live && !subjects.contains_key(&run.id) && !cached {
+                if !live
+                    && !terminal_subjects_locked(subjects, &run.id)
+                    && !cached
+                    && missing_terminal.is_none()
+                {
                     missing_terminal = Some(repo);
                 } else if live && !cached {
                     refresh_live = Some(repo);
@@ -628,7 +632,7 @@ impl GrokCloudSource {
                 continue;
             }
             for run in history_for(row, lists, details) {
-                if run.id.is_empty() || (subjects.contains_key(&run.id) && !run_is_live(&run)) {
+                if run.id.is_empty() || terminal_subjects_locked(subjects, &run.id) {
                     continue;
                 }
                 let Some(repo) = cloud_activity::repo_branch(
@@ -646,15 +650,20 @@ impl GrokCloudSource {
                 let Some(start) = run.created_ms else {
                     continue;
                 };
-                let end = if run_is_live(&run) {
-                    now
-                } else if let Some(dur) = run.duration_ms {
-                    start.saturating_add(dur.max(0))
-                } else {
-                    run.updated_ms.unwrap_or(now)
-                };
+                let live = run_is_live(&run);
+                let end = cloud_activity::run_window_end(
+                    start,
+                    run.duration_ms,
+                    run.updated_ms,
+                    live,
+                    now,
+                );
                 let found = cloud_activity::subjects_in_window(points, start, end);
-                subjects.insert(run.id.clone(), found);
+                if live || !found.is_empty() {
+                    subjects.insert(run.id.clone(), found);
+                } else {
+                    subjects.remove(&run.id);
+                }
             }
         }
         None
@@ -1115,6 +1124,10 @@ fn run_log(
     lines
 }
 
+fn terminal_subjects_locked(subjects: &HashMap<String, Vec<String>>, run_id: &str) -> bool {
+    subjects.get(run_id).is_some_and(|rows| !rows.is_empty())
+}
+
 fn run_is_live(run: &RunView) -> bool {
     matches!(
         run.status.to_ascii_uppercase().as_str(),
@@ -1327,7 +1340,7 @@ mod tests {
         fn get(&self, url: &str, bearer: Option<&str>) -> crate::source::cloud_http::GetResponse {
             assert_eq!(bearer, Some(GH));
             assert!(!url.contains(KEY));
-            let file = if url.contains("sha=cursor/done-work") {
+            let file = if url.contains("done-work") {
                 "commits-done.json"
             } else if url.ends_with("/pulls/7") {
                 "pull-7.json"
@@ -1358,6 +1371,15 @@ mod tests {
             script,
         )
         .with_github(Arc::new(GithubScript), Some(GH.into()))
+    }
+
+    #[test]
+    fn empty_terminal_subjects_stay_unlocked() {
+        let mut subjects = HashMap::new();
+        subjects.insert("run".into(), Vec::<String>::new());
+        assert!(!terminal_subjects_locked(&subjects, "run"));
+        subjects.insert("run".into(), vec!["Reduce every shell command".into()]);
+        assert!(terminal_subjects_locked(&subjects, "run"));
     }
 
     #[test]
