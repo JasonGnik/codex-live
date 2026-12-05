@@ -12,6 +12,7 @@ A person sends one prompt to their Grok Bot. The agent runs `scripts/install-ser
 - Install Tailscale on the laptop from the official download page and sign in.
 - Open the Tailscale login URL the agent sends, once, with that same account. The account in the Tailscale menu matches `account=` from `scripts/status.sh`.
 - Download the app. Open Settings, then Advanced, paste the tailnet URL, and press Test. On a Mac, clear the quarantine flag or right-click Open.
+- Anyone on the same tailnet can read the feed. Tighten that later by narrowing the tailnet policy so only the intended user can connect on tcp:443.
 
 ## Driving it with verify-codex-live
 
@@ -20,7 +21,7 @@ Preconditions:
 - `node .cursor/skills/verify-codex-live/verify.mjs launch --server binary --sample fixtures`
 - The script and workflow files are in the repo. This check does not start Tailscale and does not bind a port.
 
-- **Install.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive setup`. `scripts/platform.sh` is the only file that calls `uname`. `scripts/install-server.sh` accepts `--no-tunnel`, `--tunnel`, and `--force-reauth`, checks `python3` and `tar` before it starts a server, and builds with cargo when no release asset exists. The runtime starts userspace tailscaled plus `serve --bg`, and that serve output stays off stdout. Status reads the Tailscale `LoginName` and prints `account=`. `stop_ours` matches `"$STATE/"` or the executable path. Uninstall deletes a directory only when this install's marker is present. Downloads use `curl -fsSL`. `.github/workflows/ci.yml` runs `scripts/smoke-install.sh` in `ubuntu:24.04`. `.github/workflows/release.yml` builds `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` and stages `codex-live-server-<target>`.
+- **Install.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive setup`. `scripts/platform.sh` is the only file that calls `uname`. `scripts/install-server.sh` accepts `--no-tunnel`, `--tunnel`, and `--force-reauth`, checks `python3` and `tar` before it starts a server, and builds with cargo when no release asset exists. The runtime starts userspace tailscaled plus `serve --bg`, and that serve output stays off stdout. Status reads the Tailscale `LoginName` and prints `account=`. `stop_ours` matches `"$STATE/"` or the executable path. Uninstall deletes a directory only when this install's marker is present. Downloads use `curl -fsSL`. A release asset is checked against `SHA256SUMS` before chmod, an http release base is refused, Tailscale is a pinned version checked against its `.sha256` file, and the state directory is mode 700. `.github/workflows/ci.yml` runs `scripts/smoke-install.sh` in `ubuntu:24.04`. `.github/workflows/release.yml` builds `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, stages `codex-live-server-<target>`, defaults to `contents: read`, grants `contents: write` only on the release job, pins each action by commit SHA, and publishes `SHA256SUMS`.
 
 ## Gotchas
 

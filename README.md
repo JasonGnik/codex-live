@@ -35,7 +35,7 @@ That listens on `127.0.0.1:8787` and reads, when the directories exist:
 | Gemini CLI | `$GEMINI_DIR` (default `~/.gemini`, chats in `tmp/`) | Token counts. `input` includes cached tokens; cached is split out |
 | Grok Build | `$GROK_HOME` (default `~/.grok`, sessions in `sessions/`) | Token counts from `usage.json`. `costUsdTicks` is ignored. The TUI `/usage` limit is not a file |
 
-Leave the server on loopback. Reach it from your desktop by one of these. All three are free. Do not use Tailscale Funnel, and do not put the port on the public internet.
+Leave the server on loopback. The desktop reaches it through Tailscale. Do not use Tailscale Funnel, and do not put the port on the public internet.
 
 **Tailscale Serve** (private to your tailnet):
 
@@ -44,20 +44,21 @@ sudo tailscale serve --bg 8787
 # then the desktop popup uses https://<machine>.<tailnet>.ts.net
 ```
 
-**SSH tunnel:**
+Anyone on that same tailnet can read the feed. Serve answers on the tailnet over HTTPS (port 443) and forwards to the loopback port. A new tailnet lets every device connect. To tighten that later, edit the policy at https://login.tailscale.com/admin/acls so this machine is not covered by an allow-everyone grant, then grant port 443 only to the people who should see it. A narrower grant does not cancel a broader one that is still in the file. The tailnet port is 443, not 8787.
 
-```bash
-ssh -L 8787:127.0.0.1:8787 box
-# popup server: http://127.0.0.1:8787
+```json
+{
+  "grants": [
+    {
+      "src": ["group:you"],
+      "dst": ["tag:grokagatchi"],
+      "ip": ["tcp:443"]
+    }
+  ]
+}
 ```
 
-**Cloudflare Tunnel with Access** (an email or identity check in front; not an open hostname):
-
-```bash
-cloudflared tunnel --url http://127.0.0.1:8787
-```
-
-Put Access on the hostname before you rely on it. The popup then uses that `https://` URL.
+Tag the server `tag:grokagatchi` and put the laptop's user in `group:you`. Grant syntax is https://tailscale.com/docs/reference/syntax/grants .
 
 ## Desktop widget
 
@@ -85,7 +86,7 @@ Tag releases (`.github/workflows/release.yml`) publish unsigned builds:
 | Linux | `.AppImage` and `.deb` | `x86_64-unknown-linux-gnu` |
 | Linux ARM64 | (server only) | `aarch64-unknown-linux-gnu` |
 
-Each server asset is named `codex-live-server-<target>`, for example `codex-live-server-x86_64-unknown-linux-gnu`.
+Each server asset is named `codex-live-server-<target>`, for example `codex-live-server-x86_64-unknown-linux-gnu`. The release also includes `SHA256SUMS`. The installer checks the server asset against that file before it runs the binary.
 
 macOS will refuse an unsigned app from the internet until you right-click it, choose Open, then Open again, or run:
 

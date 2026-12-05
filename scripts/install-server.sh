@@ -9,13 +9,15 @@
 #   detect_platform          scripts/platform.sh is the only OS/CPU check
 #   validate bind            127.0.0.1 only
 #   ensure binary            keep a binary that runs; else download the
-#                            release asset; else cargo build --release --locked
+#                            release asset, check SHA256SUMS, then install;
+#                            else cargo build --release --locked
 #   ensure server            our pid + /health ok -> leave
 #                            /health ok from our binary -> adopt the pid
 #                            our binary, health failed -> restart
 #                            another process on the port -> stop and say so
-#   ensure tailscale bins    official static tarball, Linux only (skipped
-#                            with --no-tunnel)
+#   ensure tailscale bins    pinned official static tarball, checked against
+#                            the matching .sha256, Linux only (skipped with
+#                            --no-tunnel)
 #   ensure tailscaled        userspace networking, same state file
 #   ensure login             Running -> do not call `tailscale up`
 #                            --force-reauth -> `tailscale up --force-reauth`
@@ -38,6 +40,7 @@
 # Progress goes to stderr. This script never reads credential files.
 
 set -euo pipefail
+umask 077
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091
@@ -58,7 +61,8 @@ usage: scripts/install-server.sh [options]
   --codex-home DIR  CODEX_HOME passed to the server (default ~/.codex)
   --version TAG     release tag to download (default latest)
   --release-base URL
-                    directory URL that contains the release asset
+                    https directory URL that contains the release asset
+                    and SHA256SUMS. An http URL is refused.
   --update          replace the binaries even when they already run
   --force-reauth    sign in to Tailscale again even when already logged in
 
@@ -142,10 +146,19 @@ case "$VERSION" in
   *) die "version must be latest or a v* tag" ;;
 esac
 
-case "$RELEASE_BASE" in
-  ""|http://*|https://*) ;;
-  *) die "release base must be an http(s) URL" ;;
-esac
+validate_release_base() {
+  local base=$1
+  local scheme
+  [[ -z $base ]] && return 0
+  scheme=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
+  case "$scheme" in
+    https://?*) ;;
+    http://*) die "refusing http release base; use https://" ;;
+    *) die "release base must be an https URL" ;;
+  esac
+}
+
+validate_release_base "$RELEASE_BASE"
 
 want_bind=$BIND
 want_host=$HOSTNAME
@@ -162,6 +175,10 @@ if [[ -f $(env_file) ]]; then
   if [[ $CODEX_SET -eq 1 ]]; then CODEX_HOME=$want_codex; fi
   if [[ $WORKSPACE_SET -eq 1 ]]; then WORKSPACE=$want_workspace; fi
 fi
+
+# Official static build. The .sha256 URL is this exact version.
+# Assigned after load_env so a saved env file cannot unpin it.
+TAILSCALE_VERSION=1.106.4
 
 normalize_bind() {
   local bind=$1
@@ -208,7 +225,18 @@ TS_STATE="${GROKAGATCHI_STATE}/tailscale/tailscaled.state"
 TS_STATEDIR="${GROKAGATCHI_STATE}/tailscale/statedir"
 SERVE_TARGET="http://127.0.0.1:${BIND_PORT}"
 
+refuse_unsafe_state_dir() {
+  local real home_real
+  real=$(readlink -f "$GROKAGATCHI_STATE" 2>/dev/null || true)
+  home_real=$(readlink -f "${HOME:-}" 2>/dev/null || true)
+  if [[ -z $real || $real == / || ( -n $home_real && $real == "$home_real" ) ]]; then
+    die "refusing state directory ${GROKAGATCHI_STATE}"
+  fi
+}
+
+refuse_unsafe_state_dir
 mkdir -p "${GROKAGATCHI_STATE}/bin" "${GROKAGATCHI_STATE}/run" "${GROKAGATCHI_STATE}/log"
+chmod 700 "$GROKAGATCHI_STATE"
 exec 9>"${GROKAGATCHI_STATE}/run/lock"
 if command -v flock >/dev/null 2>&1; then
   flock -n 9 || die "another install is already running"
@@ -226,28 +254,85 @@ release_url() {
   fi
 }
 
-ensure_binary() {
-  if [[ $UPDATE -eq 0 && -x $SERVER_BIN ]] && "$SERVER_BIN" --version >/dev/null 2>&1; then
-    say "server binary already installed"
-    return 0
+release_sums_url() {
+  if [[ -n $RELEASE_BASE ]]; then
+    printf '%s/SHA256SUMS\n' "${RELEASE_BASE%/}"
+    return
   fi
-  local url tmp built
-  url=$(release_url)
-  tmp=$(mktemp)
-  say "downloading ${url}"
-  if curl -fsSL --retry 3 --retry-delay 1 --max-time 120 -o "$tmp" "$url"; then
-    chmod 755 "$tmp"
-    if "$tmp" --version >/dev/null 2>&1; then
-      mv "$tmp" "$SERVER_BIN"
-      chmod 755 "$SERVER_BIN"
-      say "installed release binary"
-      return 0
-    fi
-    say "downloaded file did not run; building with cargo"
+  if [[ $VERSION == latest ]]; then
+    printf 'https://github.com/JasonGnik/grokagatchi/releases/latest/download/SHA256SUMS\n'
   else
-    say "no release binary at ${url}; building with cargo"
+    printf 'https://github.com/JasonGnik/grokagatchi/releases/download/%s/SHA256SUMS\n' "$VERSION"
   fi
-  rm -f "$tmp"
+}
+
+curl_https() {
+  local dest=$1
+  local url=$2
+  local max_time=$3
+  curl -fsSL --proto '=https' --proto-redir '=https' \
+    --retry 3 --retry-delay 1 --max-time "$max_time" \
+    -o "$dest" "$url"
+}
+
+file_sha256() {
+  local file=$1
+  local line
+  if command -v sha256sum >/dev/null 2>&1; then
+    line=$(sha256sum -- "$file")
+  elif command -v shasum >/dev/null 2>&1; then
+    line=$(shasum -a 256 -- "$file")
+  else
+    die "sha256sum is required to verify downloads"
+  fi
+  printf '%s\n' "$line" | awk 'NR==1 { print tolower($1) }'
+}
+
+# Print the lowercase hash for name. A file that is only a 64-hex line is
+# accepted when allow_bare is 1, which is the Tailscale .sha256 format.
+read_sha256() {
+  local sums=$1
+  local name=$2
+  local allow_bare=$3
+  awk -v name="$name" -v bare="$allow_bare" '
+    function hex(s) { return tolower(s) ~ /^[0-9a-f]{64}$/ }
+    {
+      gsub(/\r/, "")
+      if ($0 ~ /^[[:space:]]*(#|$)/) next
+      if (NF >= 2 && hex($1)) {
+        file = $2
+        sub(/^\*/, "", file)
+        if (file == name) {
+          print tolower($1)
+          found = 1
+          exit
+        }
+      } else if (bare == "1" && NF == 1 && hex($1)) {
+        print tolower($1)
+        found = 1
+        exit
+      }
+    }
+    END { if (!found) exit 1 }
+  ' "$sums"
+}
+
+# Checksum first. Callers chmod and exec only after this returns 0.
+sha256_ok() {
+  local file=$1
+  local sums=$2
+  local name=$3
+  local allow_bare=$4
+  local want got
+  want=$(read_sha256 "$sums" "$name" "$allow_bare") || return 1
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || return 1
+  got=$(file_sha256 "$file") || return 1
+  [[ $got == "$want" ]]
+}
+
+install_cargo_build() {
+  local url=$1
+  local built
   if ! command -v cargo >/dev/null 2>&1; then
     die "no release binary at ${url} and cargo is not installed. Push a v* tag so the release workflow can publish ${GROK_ASSET}, or install Rust 1.85+ and re-run."
   fi
@@ -257,6 +342,46 @@ ensure_binary() {
   cp "$built" "$SERVER_BIN"
   chmod 755 "$SERVER_BIN"
   say "installed cargo build"
+}
+
+ensure_binary() {
+  if [[ $UPDATE -eq 0 && -x $SERVER_BIN ]] && "$SERVER_BIN" --version >/dev/null 2>&1; then
+    say "server binary already installed"
+    return 0
+  fi
+  local url sums_url tmp sums
+  url=$(release_url)
+  sums_url=$(release_sums_url)
+  tmp=$(mktemp)
+  sums=$(mktemp)
+  say "downloading ${url}"
+  if ! curl_https "$tmp" "$url" 120; then
+    rm -f "$tmp" "$sums"
+    say "no release binary at ${url}; building with cargo"
+    install_cargo_build "$url"
+    return 0
+  fi
+  say "downloading ${sums_url}"
+  if ! curl_https "$sums" "$sums_url" 60; then
+    rm -f "$tmp" "$sums"
+    die "refusing ${GROK_ASSET}: SHA256SUMS is missing at ${sums_url}"
+  fi
+  # Check SHA256SUMS before chmod or exec. A bad checksum is a refusal, not a cargo fallback.
+  if ! sha256_ok "$tmp" "$sums" "$GROK_ASSET" 0; then
+    rm -f "$tmp" "$sums"
+    die "checksum mismatch for ${GROK_ASSET}"
+  fi
+  rm -f "$sums"
+  chmod 755 "$tmp"
+  if "$tmp" --version >/dev/null 2>&1; then
+    mv "$tmp" "$SERVER_BIN"
+    chmod 755 "$SERVER_BIN"
+    say "installed release binary"
+    return 0
+  fi
+  rm -f "$tmp"
+  say "downloaded file did not run; building with cargo"
+  install_cargo_build "$url"
 }
 
 ensure_server() {
@@ -306,16 +431,31 @@ ensure_tailscale_bins() {
     say "tailscale binaries already installed"
     return 0
   fi
-  local url tmp bin daemon
-  url="https://pkgs.tailscale.com/stable/tailscale_latest_${GROK_TS_ARCH}.tgz"
+  local url sum_url tmp bin daemon tarball
+  tarball="tailscale_${TAILSCALE_VERSION}_${GROK_TS_ARCH}.tgz"
+  url="https://pkgs.tailscale.com/stable/${tarball}"
+  sum_url="https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE_VERSION}_${GROK_TS_ARCH}.tgz.sha256"
   tmp=$(mktemp -d)
   say "downloading ${url}"
-  curl -fsSL --retry 3 --retry-delay 1 --max-time 180 -o "${tmp}/tailscale.tgz" "$url" \
-    || die "could not download tailscale"
+  if ! curl_https "${tmp}/tailscale.tgz" "$url" 180; then
+    rm -rf "$tmp"
+    die "could not download tailscale"
+  fi
+  if ! curl_https "${tmp}/tailscale.tgz.sha256" "$sum_url" 60; then
+    rm -rf "$tmp"
+    die "could not download tailscale"
+  fi
+  if ! sha256_ok "${tmp}/tailscale.tgz" "${tmp}/tailscale.tgz.sha256" "$tarball" 1; then
+    rm -rf "$tmp"
+    die "checksum mismatch for ${tarball}"
+  fi
   tar -xzf "${tmp}/tailscale.tgz" -C "$tmp"
   bin=$(find "$tmp" -type f -name tailscale -print -quit)
   daemon=$(find "$tmp" -type f -name tailscaled -print -quit)
-  [[ -n $bin && -n $daemon ]] || die "tailscale tarball did not contain the binaries"
+  if [[ -z $bin || -z $daemon ]]; then
+    rm -rf "$tmp"
+    die "tailscale tarball did not contain the binaries"
+  fi
   cp "$bin" "$TAILSCALE_BIN"
   cp "$daemon" "$TAILSCALED_BIN"
   chmod 755 "$TAILSCALE_BIN" "$TAILSCALED_BIN"
