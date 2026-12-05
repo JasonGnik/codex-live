@@ -6,7 +6,9 @@ use codex_live_server::config::Config;
 use codex_live_server::source::codex::CodexSource;
 use codex_live_server::source::{SessionSource, SnapshotRequest};
 use codex_live_server::summary::build_summary;
-use codex_live_types::{AgentState, Liveness, Summary, TokenSource};
+#[cfg(unix)]
+use codex_live_types::AgentState;
+use codex_live_types::{Liveness, Summary, TokenSource};
 use http_body_util::BodyExt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -293,6 +295,7 @@ async fn http_health_summary_and_events() {
     let _: Summary = serde_json::from_str(data).unwrap();
 }
 
+#[cfg(unix)]
 async fn next_frame(body: &mut Body, wait: std::time::Duration) -> Option<String> {
     let frame = tokio::time::timeout(wait, body.frame()).await.ok()??.ok()?;
     Some(String::from_utf8(frame.into_data().ok()?.to_vec()).unwrap())
@@ -397,18 +400,23 @@ async fn events_delta_mode_sends_only_changed_agents() {
 #[test]
 fn committed_samples_are_current() {
     let proc = empty_proc();
-    let mut samples = vec![(
+    let empty = (
         "samples/summary.fixtures.json",
         summarize(source(Some(proc.path().into()), None)),
-    )];
+    );
     #[cfg(unix)]
-    {
+    let samples = {
         let live = fake_proc();
-        samples.push((
-            "samples/summary.fixtures-live.json",
-            summarize(source(Some(live.path().into()), None)),
-        ));
-    }
+        vec![
+            empty,
+            (
+                "samples/summary.fixtures-live.json",
+                summarize(source(Some(live.path().into()), None)),
+            ),
+        ]
+    };
+    #[cfg(not(unix))]
+    let samples = vec![empty];
     for (rel, summary) in samples {
         let path = repo().join(rel);
         let generated = serde_json::to_string_pretty(&summary).unwrap() + "\n";
