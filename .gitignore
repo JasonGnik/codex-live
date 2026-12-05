@@ -1,4 +1,8 @@
 /target/
+app/src-tauri/target/
+app/src-tauri/gen/
+app/node_modules/
+app/dist/
 **/*.rs.bk
 *.swp
 .DS_Store

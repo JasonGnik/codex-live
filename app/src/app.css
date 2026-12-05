@@ -1,0 +1,187 @@
+/* App layout around Design Studio's playground.css (sprites, states and keyframes live there). */
+:root {
+  --fp: "Press Start 2P", monospace;
+  --fm: "IBM Plex Mono", monospace;
+  --panel: #121212;
+}
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+}
+body {
+  min-height: 100vh;
+  border: 1px solid var(--line);
+  font-family: var(--fm);
+  font-size: 11px;
+  color: var(--txt);
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
+body.paused *,
+body.paused *::before,
+body.paused *::after {
+  animation-play-state: paused !important;
+}
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+i {
+  display: block;
+  font-style: normal;
+}
+.px { font-family: var(--fp); font-size: 8px; line-height: 1.3; }
+.soft { color: var(--soft); }
+.dim { color: var(--dim); }
+.err { color: var(--red); }
+.small { font-size: 9px; }
+.flex { flex: 1; }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+/* 6-column grid: cells span 6 / 3 / 2; every other section spans the row. */
+.screen {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 8px;
+  width: 418px;
+  margin: 0 auto;
+  padding: 14px 15px 16px;
+  align-content: start;
+}
+.screen > [data-sec] > :not(.cell) { grid-column: 1 / -1; }
+
+/* header */
+.topbar { display: flex; justify-content: space-between; align-items: center; height: 18px; }
+.topbar .title { display: flex; align-items: center; gap: 8px; }
+.topbar .title .px { font-size: 10px; letter-spacing: 1px; }
+.topbar .back { display: flex; align-items: center; gap: 8px; font-size: 10px; }
+.topbar .back .px { color: var(--soft); }
+.topbar .right { display: flex; align-items: center; gap: 6px; }
+.badge {
+  font-size: 9px; font-weight: 600; letter-spacing: 1px; padding: 2px 5px;
+  color: #ff2bd6; border: 1px solid #ff2bd6;
+}
+.badge.dim { color: var(--dim); border-color: var(--line); }
+.badge.err { color: var(--red); border-color: var(--red); }
+.icon { width: 19px; height: 19px; border: 1px solid var(--line); color: var(--soft); font-size: 11px; line-height: 1; }
+.icon:hover, .back:hover .px { color: var(--txt); }
+
+.limit { margin-top: 4px; }
+.limit-head { display: flex; justify-content: space-between; align-items: center; }
+.limit-head .soft { font-size: 9px; }
+.ledstrip { display: flex; gap: 2px; margin-top: 7px; }
+.ledstrip i { flex: 1; height: 6px; background: #1c1f2b; }
+.ledstrip i.seg { background: var(--txt); box-shadow: 0 0 5px #f4f1e866; }
+
+/* playground cells */
+.cell {
+  position: relative;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.cell:hover { border-color: #4a5168; }
+.cell-err { border-color: var(--red); }
+.tethers { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.parent, .sub, .sublab, .pname, .center, .pulse, .spawnbadge-once, .more { position: absolute; }
+.pname { left: 0; right: 0; text-align: center; font-size: 7px; }
+.center { left: 0; right: 0; display: flex; justify-content: center; }
+.sub { cursor: pointer; transform-origin: 50% 50%; }
+.sublab { width: 68px; display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 8px; line-height: 1.1; }
+.sublab span { max-width: 68px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pulse { width: 3px; height: 3px; background: var(--txt); }
+.more { left: 7px; top: 5px; font-size: 8px; }
+.spawnbadge-once { right: 8px; top: 6px; font-size: 8px; font-weight: 600; animation: badge-once 4s steps(1, end) both; }
+@keyframes badge-once { 0%, 92% { opacity: 1; } 100% { opacity: 0; } }
+.sub.spawn-once { animation: popin 1.2s steps(1, end) both; }
+@keyframes popin {
+  0%, 15% { transform: scale(0); opacity: 0; }
+  25% { transform: scale(1.35); opacity: 1; }
+  45% { transform: scale(0.9); }
+  65%, 100% { transform: scale(1); opacity: 1; }
+}
+.sublab.spawn-once-lab { animation: poplab-once 1.2s steps(1, end) both; }
+@keyframes poplab-once { 0%, 60% { opacity: 0; } 65%, 100% { opacity: 1; } }
+.tl-draw-once { animation: draw-once 0.8s linear both; }
+@keyframes draw-once { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+
+.tag {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px;
+  border: 1px solid; font-size: 9px; font-weight: 600; letter-spacing: 1px; line-height: 1.1;
+}
+.tag.small { font-size: 7px; gap: 4px; padding: 1px 5px; }
+.led { width: 6px; height: 6px; box-sizing: border-box; }
+.tag.small .led { width: 5px; height: 5px; }
+.led-dots { display: flex; gap: 1px; }
+.led-dot { width: 2px; height: 2px; background: var(--txt); }
+.tokread { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.tokread b { font-size: 11px; font-weight: 600; }
+.tokread .dim { font-size: 8px; letter-spacing: 1px; margin-left: 4px; }
+.tokbar { display: flex; height: 3px; overflow: hidden; }
+.tokbar i { flex: none; height: 100%; }
+.footer { font-size: 9px; margin-top: 4px; }
+.empty { padding: 40px 0; text-align: center; }
+
+/* drill-in */
+.stage { position: relative; height: 152px; background: var(--panel); border: 1px solid var(--line); }
+.ground {
+  position: absolute; left: 8px; top: 128px; width: 372px; height: 1px;
+  background: repeating-linear-gradient(90deg, var(--line) 0 4px, transparent 4px 8px);
+}
+.stage-info { position: absolute; left: 204px; top: 16px; width: 172px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.stage-info .big { font-size: 11px; line-height: 1.3; }
+.stage-info .label { font-size: 8px; letter-spacing: 1.5px; margin-top: 4px; margin-bottom: -4px; }
+.stage-info .ell { max-width: 172px; }
+.now { width: 172px; font-size: 11px; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.now b { flex: none; font-size: 10px; font-weight: 600; }
+.now .ell { flex: 1; min-width: 0; }
+.cursor { width: 6px; height: 11px; flex: none; }
+.sechead { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
+.sechead .px { font-size: 7px; }
+.sechead .small { display: flex; align-items: center; gap: 5px; font-size: 8px; }
+.log {
+  height: 152px; background: #090909; border: 1px solid var(--line);
+  display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden;
+}
+.logrow { display: flex; gap: 8px; min-height: 15px; flex: none; align-items: center; padding: 0 8px; font-size: 9.5px; white-space: nowrap; }
+.logrow .ts { width: 50px; flex: none; }
+.logrow b { width: 38px; flex: none; font-weight: 600; }
+.row { display: flex; align-items: center; gap: 10px; height: 24px; border-top: 1px solid var(--line); cursor: pointer; font-size: 11px; }
+.row:hover { background: #ffffff08; }
+.rowspr { width: 22px; display: flex; justify-content: center; flex: none; }
+.rowname { max-width: 190px; }
+.row b { font-weight: 600; }
+.tokrow { display: flex; align-items: center; gap: 10px; height: 17px; font-size: 10px; }
+.tokrow .lab { width: 84px; flex: none; }
+.tokrow .bar { width: 190px; height: 8px; background: #1c1f2b; flex: none; }
+.tokrow .bar i { height: 8px; }
+.tokrow b { flex: 1; text-align: right; font-weight: 600; }
+.note { font-size: 8px; margin-top: 4px; line-height: 1.4; }
+
+/* offline / connecting / settings */
+.offline {
+  display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 8px;
+  padding: 28px 18px; background: var(--panel); border: 1px solid var(--line); text-align: center;
+}
+.offline-spr { margin: 22px 0 10px; }
+.offline .big { font-size: 10px; }
+.url, textarea { -webkit-user-select: text; user-select: text; }
+.url { font-size: 11px; word-break: break-all; border: 1px dashed var(--line); padding: 4px 8px; }
+.offline .err { max-width: 340px; word-break: break-word; line-height: 1.4; }
+.hint { max-width: 320px; line-height: 1.5; margin-top: 8px; }
+.buttons { display: flex; gap: 8px; justify-content: center; margin-top: 6px; }
+.settings .buttons { justify-content: flex-start; }
+.btn { font-size: 9px; font-weight: 600; letter-spacing: 1px; border: 1px solid var(--txt); padding: 4px 10px; }
+.btn:hover { background: #ffffff14; }
+.btn.err { border-color: var(--red); }
+textarea {
+  width: 100%; box-sizing: border-box; margin-top: 6px; padding: 8px; resize: vertical;
+  background: #090909; color: var(--txt); border: 1px solid var(--line); font: 11px/1.5 var(--fm);
+}
+textarea:focus { outline: 1px solid var(--soft); }
