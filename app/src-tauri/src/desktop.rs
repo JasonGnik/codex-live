@@ -42,7 +42,7 @@ pub fn present(window: &WebviewWindow, chrome: &WindowChrome) -> Result<(), Stri
     }
     #[cfg(target_os = "macos")]
     apply_panel(window, &policy)?;
-    apply_resize_policy(window, chrome)?;
+    apply_native_resize(window, chrome)?;
     if policy.open_on_launch {
         show_window(window)?;
     }
@@ -118,8 +118,6 @@ pub fn apply_resize_policy<R: Runtime>(
         let size = LogicalSize::new(frame.width as f64, frame.height as f64);
         window.set_min_size(Some(size)).map_err(err)?;
         window.set_max_size(Some(size)).map_err(err)?;
-        #[cfg(target_os = "macos")]
-        set_content_aspect(window, 0.0, 0.0)?;
         return Ok(());
     }
     if chrome.screen {
@@ -129,8 +127,6 @@ pub fn apply_resize_policy<R: Runtime>(
         window
             .set_max_size(Some(LogicalSize::new(window::SCREEN_W * 2.0, 1200.0)))
             .map_err(err)?;
-        #[cfg(target_os = "macos")]
-        set_content_aspect(window, 0.0, 0.0)?;
     } else {
         window
             .set_min_size(Some(LogicalSize::new(window::SHELL_W, window::SHELL_H)))
@@ -141,8 +137,25 @@ pub fn apply_resize_policy<R: Runtime>(
                 window::SHELL_H * 2.0,
             )))
             .map_err(err)?;
-        #[cfg(target_os = "macos")]
-        set_content_aspect(window, window::SHELL_W, window::SHELL_H)?;
+    }
+    Ok(())
+}
+
+/// Min, max, and resizable for any runtime, plus the NSPanel aspect and mask on macOS.
+/// The mock-window test calls [`prepare_resize`], which stops before the panel.
+pub fn apply_native_resize(window: &WebviewWindow, chrome: &WindowChrome) -> Result<(), String> {
+    apply_resize_policy(window, chrome)?;
+    #[cfg(target_os = "macos")]
+    {
+        let collapsed = chrome.placement == window::Placement::Collapsed;
+        if collapsed || chrome.screen {
+            set_content_aspect(window, 0.0, 0.0)?;
+        } else {
+            set_content_aspect(window, window::SHELL_W, window::SHELL_H)?;
+        }
+        if !collapsed {
+            add_resizable_mask(window)?;
+        }
     }
     Ok(())
 }
@@ -153,20 +166,11 @@ pub fn prepare_resize<R: Runtime>(
     window: &WebviewWindow<R>,
     chrome: &WindowChrome,
 ) -> Result<(), String> {
-    apply_resize_policy(window, chrome)?;
-    #[cfg(target_os = "macos")]
-    if chrome.placement != window::Placement::Collapsed {
-        add_resizable_mask(window)?;
-    }
-    Ok(())
+    apply_resize_policy(window, chrome)
 }
 
 #[cfg(target_os = "macos")]
-fn set_content_aspect<R: Runtime>(
-    window: &WebviewWindow<R>,
-    width: f64,
-    height: f64,
-) -> Result<(), String> {
+fn set_content_aspect(window: &WebviewWindow, width: f64, height: f64) -> Result<(), String> {
     use tauri_nspanel::{objc2_foundation::NSSize, WebviewWindowExt};
     let panel = window.to_panel::<LiveWidget>().map_err(err)?;
     panel
@@ -176,7 +180,7 @@ fn set_content_aspect<R: Runtime>(
 }
 
 #[cfg(target_os = "macos")]
-fn add_resizable_mask<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
+fn add_resizable_mask(window: &WebviewWindow) -> Result<(), String> {
     use tauri_nspanel::{StyleMask, WebviewWindowExt};
     let panel = window.to_panel::<LiveWidget>().map_err(err)?;
     panel

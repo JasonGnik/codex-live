@@ -127,7 +127,7 @@ fn sync_window(app: &AppHandle, snapshot: &WindowSnapshot) -> Result<(), String>
         return Ok(());
     };
     let chrome = app.state::<AppState>().chrome.lock().unwrap().clone();
-    desktop::apply_resize_policy(&window, &chrome)?;
+    desktop::apply_native_resize(&window, &chrome)?;
     desktop::resize(&window, snapshot_frame(snapshot))
 }
 
@@ -203,7 +203,7 @@ fn set_screen(
 fn prepare_resize(app: AppHandle, state: State<AppState>) -> Result<(), String> {
     let chrome = state.chrome.lock().unwrap().clone();
     let window = app.get_webview_window("main").ok_or("no main window")?;
-    desktop::prepare_resize(&window, &chrome)
+    desktop::apply_native_resize(&window, &chrome)
 }
 
 #[tauri::command]
