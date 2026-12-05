@@ -259,7 +259,7 @@ fn build(path: &Path, meta: &Value, messages: &[Value]) -> Option<(Observed, Str
                 } else {
                     LastEvent::ToolFinished
                 };
-                let text = clean(name);
+                let text = clean(&crate::runline::tool_line(name, &args));
                 if running {
                     last_text = Some(text.clone());
                 }

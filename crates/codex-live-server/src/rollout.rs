@@ -277,7 +277,7 @@ impl Accumulator {
                 let cmd = command_text(p.get("command"));
                 self.observation
                     .note_command(Provider::Codex, "exec_command", &cmd);
-                let text = clean(&format!("shell: {cmd}"));
+                let text = shell_line(&cmd);
                 self.tool_started(e, str_at(p, &["call_id"]), &text);
                 Step::Log(LogKind::Tool, text)
             }
@@ -473,7 +473,14 @@ fn parse_rate_limits(rl: &Value, observed_at: &str) -> RateLimits {
     }
 }
 
+fn shell_line(command: &str) -> String {
+    clean(&format!("shell: {}", crate::runline::feed_text(command)))
+}
+
 fn tool_text(name: &str, detail: &str) -> String {
+    if crate::runline::is_shell_tool(name) {
+        return shell_line(detail);
+    }
     if detail.is_empty() {
         clean(name)
     } else {
@@ -677,14 +684,9 @@ mod tests {
         )]);
         let entry = s.log.last().unwrap();
         assert_eq!(entry.kind, LogKind::Tool);
-        assert!(
-            entry
-                .text
-                .starts_with("shell: OPENAI_API_KEY=[REDACTED] curl"),
-            "{}",
-            entry.text
-        );
+        assert_eq!(entry.text, "shell: Ran curl");
         assert!(!entry.text.contains("sk-live"));
+        assert!(!entry.text.contains("OPENAI"));
         assert!(entry.text.chars().count() <= 80);
         assert_eq!(s.last_event, LastEvent::ToolRunning);
     }
@@ -724,7 +726,7 @@ mod tests {
         );
         let running = parse(&[call.clone(), tc.clone()]);
         assert_eq!(running.last_event, LastEvent::ToolRunning);
-        assert_eq!(running.last_text.as_deref(), Some("shell: cargo test"));
+        assert_eq!(running.last_text.as_deref(), Some("shell: Ran cargo test"));
         let finished = parse(&[call, tc, out]);
         assert_eq!(finished.last_event, LastEvent::ToolFinished);
         assert_eq!(finished.log.last().unwrap().text, "exit 101");

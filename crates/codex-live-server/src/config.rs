@@ -73,6 +73,8 @@ fn default_bots_path() -> PathBuf {
         .join("bots.json")
 }
 
+/// Every environment argument sets `hide_env_values` so `--help` prints the
+/// variable name and never the value. The dashboard key has no CLI flag.
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "codex-live-server",
@@ -80,89 +82,203 @@ fn default_bots_path() -> PathBuf {
     about = "Read-only JSON/SSE feed of local Codex sessions"
 )]
 pub struct Config {
-    #[arg(long, env = "CODEX_HOME", default_value_os_t = default_codex_home())]
+    #[arg(
+        long,
+        env = "CODEX_HOME",
+        hide_env_values = true,
+        default_value_os_t = default_codex_home()
+    )]
     pub codex_home: PathBuf,
     /// Claude Code home. Sessions are `<dir>/projects/**/*.jsonl`.
-    #[arg(long, env = "CLAUDE_DIR", default_value_os_t = default_claude_dir())]
+    #[arg(
+        long,
+        env = "CLAUDE_DIR",
+        hide_env_values = true,
+        default_value_os_t = default_claude_dir()
+    )]
     pub claude_dir: PathBuf,
     /// Gemini CLI home. Chats are `<dir>/tmp/**/chats/`.
-    #[arg(long, env = "GEMINI_DIR", default_value_os_t = default_gemini_dir())]
+    #[arg(
+        long,
+        env = "GEMINI_DIR",
+        hide_env_values = true,
+        default_value_os_t = default_gemini_dir()
+    )]
     pub gemini_dir: PathBuf,
     /// Grok Build home. Sessions are `<dir>/sessions/`.
-    #[arg(long, env = "GROK_HOME", default_value_os_t = default_grok_home())]
+    #[arg(
+        long,
+        env = "GROK_HOME",
+        hide_env_values = true,
+        default_value_os_t = default_grok_home()
+    )]
     pub grok_home: PathBuf,
     /// Folder → `{name, color}` overlay. Missing file keeps the built-in names.
-    #[arg(long, env = "BOTS_PATH", default_value_os_t = default_bots_path())]
+    #[arg(
+        long,
+        env = "BOTS_PATH",
+        hide_env_values = true,
+        default_value_os_t = default_bots_path()
+    )]
     pub bots_path: PathBuf,
-    #[arg(long, env = "WORKSPACE", default_value = "/workspace")]
+    #[arg(
+        long,
+        env = "WORKSPACE",
+        hide_env_values = true,
+        default_value = "/workspace"
+    )]
     pub workspace: PathBuf,
     #[arg(
         long,
         env = "RUNS_DIR",
+        hide_env_values = true,
         default_value = "/workspace/playbooks/software-factory/runs"
     )]
     pub runs_dir: PathBuf,
-    #[arg(long, env = "BIND", default_value = "127.0.0.1:8787")]
+    #[arg(
+        long,
+        env = "BIND",
+        hide_env_values = true,
+        default_value = "127.0.0.1:8787"
+    )]
     pub bind: SocketAddr,
     /// Defaults to $CODEX_HOME/state_5.sqlite.
-    #[arg(long, env = "DB_PATH")]
+    #[arg(long, env = "DB_PATH", hide_env_values = true)]
     pub db_path: Option<PathBuf>,
     /// Defaults to $CODEX_HOME/sessions.
-    #[arg(long, env = "SESSIONS_DIR")]
+    #[arg(long, env = "SESSIONS_DIR", hide_env_values = true)]
     pub sessions_dir: Option<PathBuf>,
-    #[arg(long, env = "PROC_ROOT", default_value = "/proc")]
+    #[arg(
+        long,
+        env = "PROC_ROOT",
+        hide_env_values = true,
+        default_value = "/proc"
+    )]
     pub proc_root: PathBuf,
-    #[arg(long, env = "WINDOW_HOURS", default_value_t = 24.0)]
+    #[arg(
+        long,
+        env = "WINDOW_HOURS",
+        hide_env_values = true,
+        default_value_t = 24.0
+    )]
     pub window_hours: f64,
-    #[arg(long, env = "RECENT_SECS", default_value_t = 600)]
+    #[arg(
+        long,
+        env = "RECENT_SECS",
+        hide_env_values = true,
+        default_value_t = 600
+    )]
     pub recent_secs: i64,
-    #[arg(long, env = "IDLE_SECS", default_value_t = 120)]
+    #[arg(long, env = "IDLE_SECS", hide_env_values = true, default_value_t = 120)]
     pub idle_secs: i64,
     /// A session this fresh counts as active when no process check matched.
-    #[arg(long, env = "ACTIVE_SECS", default_value_t = 120)]
+    #[arg(
+        long,
+        env = "ACTIVE_SECS",
+        hide_env_values = true,
+        default_value_t = 120
+    )]
     pub active_secs: i64,
-    #[arg(long, env = "SUBAGENT_LIVE_SECS", default_value_t = 120)]
+    #[arg(
+        long,
+        env = "SUBAGENT_LIVE_SECS",
+        hide_env_values = true,
+        default_value_t = 120
+    )]
     pub subagent_live_secs: i64,
-    #[arg(long, env = "EVENTS_INTERVAL_MS", default_value_t = 2000)]
+    #[arg(
+        long,
+        env = "EVENTS_INTERVAL_MS",
+        hide_env_values = true,
+        default_value_t = 2000
+    )]
     pub events_interval_ms: u64,
     /// SSE keepalive comment period while nothing changes.
-    #[arg(long, env = "EVENTS_KEEPALIVE_SECS", default_value_t = 15)]
+    #[arg(
+        long,
+        env = "EVENTS_KEEPALIVE_SECS",
+        hide_env_values = true,
+        default_value_t = 15
+    )]
     pub events_keepalive_secs: u64,
     /// Pin "now" (epoch ms) for reproducible output against fixtures.
-    #[arg(long, env = "NOW_MS")]
+    #[arg(long, env = "NOW_MS", hide_env_values = true)]
     pub now_ms: Option<i64>,
     /// Grok Dashboard user API key for Cloud Agents. Not an xAI model key.
+    /// There is no CLI flag: the key comes from `GROK_DASHBOARD_API_KEY` or the key file.
     /// Empty skips that source. The environment variable wins over the file.
-    #[arg(long, env = "GROK_DASHBOARD_API_KEY")]
+    #[arg(env = "GROK_DASHBOARD_API_KEY", hide = true, hide_env_values = true)]
     pub grok_dashboard_api_key: Option<SecretString>,
     /// One-line key file, used only when `GROK_DASHBOARD_API_KEY` is unset.
-    #[arg(long, env = "GROK_DASHBOARD_API_KEY_FILE")]
+    #[arg(long, env = "GROK_DASHBOARD_API_KEY_FILE", hide_env_values = true)]
     pub grok_dashboard_api_key_file: Option<PathBuf>,
     /// Cloud Agents API origin. Tests point this at a local fixture server.
     #[arg(
         long,
         env = "GROK_DASHBOARD_API_BASE",
+        hide_env_values = true,
         default_value = "https://api.cursor.com"
     )]
     pub grok_dashboard_api_base: String,
     /// List poll for Grok Build cloud. Default is 15 seconds.
-    #[arg(long, env = "GROK_CLOUD_POLL_SECS", default_value_t = 15)]
+    #[arg(
+        long,
+        env = "GROK_CLOUD_POLL_SECS",
+        hide_env_values = true,
+        default_value_t = 15
+    )]
     pub grok_cloud_poll_secs: u64,
     /// How often to call `GET /v1/agents/{id}/usage`. Not on every list poll.
-    #[arg(long, env = "GROK_CLOUD_USAGE_SECS", default_value_t = 300)]
+    #[arg(
+        long,
+        env = "GROK_CLOUD_USAGE_SECS",
+        hide_env_values = true,
+        default_value_t = 300
+    )]
     pub grok_cloud_usage_secs: u64,
     /// `auto` runs `codex cloud list` when the CLI is there. `off` skips it.
-    #[arg(long, env = "CODEX_CLOUD", default_value = "auto")]
+    #[arg(
+        long,
+        env = "CODEX_CLOUD",
+        hide_env_values = true,
+        default_value = "auto"
+    )]
     pub codex_cloud: String,
     /// Executable for `codex cloud list --json`.
-    #[arg(long, env = "CODEX_CLOUD_BIN", default_value = "codex")]
+    #[arg(
+        long,
+        env = "CODEX_CLOUD_BIN",
+        hide_env_values = true,
+        default_value = "codex"
+    )]
     pub codex_cloud_bin: PathBuf,
     /// List poll for Codex cloud. Default sits inside the 15–30s window.
-    #[arg(long, env = "CODEX_CLOUD_POLL_SECS", default_value_t = 20)]
+    #[arg(
+        long,
+        env = "CODEX_CLOUD_POLL_SECS",
+        hide_env_values = true,
+        default_value_t = 20
+    )]
     pub codex_cloud_poll_secs: u64,
     /// Print one /summary JSON document to stdout and exit.
     #[arg(long)]
     pub once: bool,
+    /// Extra `Host` names, comma-separated. Loopback and `*.ts.net` are always allowed.
+    #[arg(
+        long,
+        env = "ALLOWED_HOSTS",
+        hide_env_values = true,
+        value_delimiter = ','
+    )]
+    pub allowed_hosts: Vec<String>,
+    /// Optional `Tailscale-User-Login` allowlist, comma-separated. Empty allows any login.
+    #[arg(
+        long,
+        env = "ALLOWED_LOGINS",
+        hide_env_values = true,
+        value_delimiter = ','
+    )]
+    pub allowed_logins: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
@@ -334,6 +450,27 @@ mod tests {
             Some("from-file")
         );
         assert_eq!(resolve_secret(None, None), None);
+    }
+
+    #[test]
+    fn api_key_is_not_a_cli_flag() {
+        let err = Config::try_parse_from([
+            "codex-live-server",
+            "--grok-dashboard-api-key",
+            "should-not-be-accepted",
+        ]);
+        let message = err.expect_err("the key flag is gone").to_string();
+        assert!(!message.contains("should-not-be-accepted"), "{message}");
+    }
+
+    #[test]
+    fn debug_output_does_not_include_a_configured_key() {
+        let cfg = Config::try_parse_from(["codex-live-server"]).expect("parse");
+        let shown = format!("{cfg:?}");
+        if let Some(key) = cfg.grok_key() {
+            assert!(!shown.contains(&key), "{shown}");
+        }
+        assert!(!shown.contains("super-secret-value"));
     }
 
     #[test]

@@ -223,17 +223,15 @@ fn pending_tool_call_makes_agent_working_end_to_end() {
     ));
     let p = agent(&s, PARENT);
     assert_eq!(p.state, AgentState::Working);
-    assert_eq!(
-        p.current_activity,
-        "running shell: GITHUB_TOKEN=[REDACTED] cargo test --workspace"
-    );
+    assert_eq!(p.current_activity, "Ran cargo test");
     assert_eq!(p.plain_activity, "Running tests");
     assert!(p.steps.is_empty());
     assert_eq!(p.attention, codex_live_types::Attention::None);
     let last = p.recent_log.last().unwrap();
     assert_eq!(last.kind, codex_live_types::LogKind::Run);
-    assert!(last.text.contains("cargo test"), "{}", last.text);
+    assert_eq!(last.text, "Ran cargo test");
     assert!(!last.text.contains("shell:"));
+    assert!(!last.text.contains("GITHUB"));
     assert!(!serde_json::to_string(&s).unwrap().contains("abc123"));
 }
 
@@ -263,11 +261,15 @@ fn http_state(proc_root: &Path) -> AppState {
     AppState::new(cfg, vec![Box::new(src)])
 }
 
+fn loopback(uri: &str) -> Request<Body> {
+    Request::get(uri)
+        .header("host", "127.0.0.1")
+        .body(Body::empty())
+        .unwrap()
+}
+
 async fn get(state: AppState, uri: &str) -> (u16, String, String) {
-    let resp = router(state)
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let resp = router(state).oneshot(loopback(uri)).await.unwrap();
     let status = resp.status().as_u16();
     let ctype = resp
         .headers()
@@ -358,11 +360,7 @@ async fn sse_only_sends_on_change(query: &str, change_event: &str) -> String {
     let src = source(Some(proc.path().into()), Some(sessions.path().into()));
     let state = AppState::new(cfg, vec![Box::new(src)]);
     let resp = router(state)
-        .oneshot(
-            Request::get(format!("/events{query}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(loopback(&format!("/events{query}")))
         .await
         .unwrap();
     let mut body = resp.into_body();

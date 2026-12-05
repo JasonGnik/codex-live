@@ -217,14 +217,15 @@ fn read_resp(resp: ureq::Response) -> GetResponse {
     }
 }
 
+/// `https` only. An `http://` API base is refused so the key is never sent in the clear.
+/// Userinfo in the URL is refused too. The refusal is an empty response, not an error
+/// string that could echo the credential.
 fn url_is_safe(url: &str) -> bool {
-    let Some(rest) = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-    else {
+    let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };
-    !rest.contains('@') && !rest.contains(' ')
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && !host.contains('@') && !host.contains(' ') && !rest.contains('@')
 }
 
 pub fn basic_authorization(key: &str) -> String {
@@ -269,6 +270,22 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::Path;
+
+    #[test]
+    fn http_base_is_rejected_without_echoing_credentials() {
+        let client = UreqGet::new();
+        for url in [
+            "http://127.0.0.1:9/v1/agents",
+            "http://api.cursor.com/v1/agents",
+            "https://user:secret-key@api.cursor.com/v1/agents",
+            "ftp://api.cursor.com/v1/agents",
+        ] {
+            let resp = client.get(url, "Basic c2VjcmV0LWtleTo=");
+            assert_eq!(resp.status, 0, "{url}");
+            assert!(resp.body.is_empty(), "{url}");
+            assert!(!resp.body.contains("secret-key"), "{url}");
+        }
+    }
 
     #[test]
     fn basic_header_is_key_colon() {
