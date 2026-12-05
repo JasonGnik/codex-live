@@ -7,7 +7,7 @@ Drill-in is the screen behind one character: what it is doing, and the token spl
 - `drill-activity` shows the current tool, ellipsizes the argument, and puts the full argument on the tooltip.
 - `drill-log` leaves the log off the LCD. Button C goes to Sleeping, then Settings, and the summary still has the message line.
 - `drill-model` puts the model and reasoning effort on the TOKENS line.
-- `drill-tokens` shows cached, fresh, output, and reasoning bars for a rollout session, and says a database-total session has no breakdown and no prices.
+- `drill-tokens` shows one line for this run, with cache in its own clause and never inside the headline. A database-total session hides the line.
 
 ## How to get to it (user POV)
 

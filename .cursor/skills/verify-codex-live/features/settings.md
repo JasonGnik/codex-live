@@ -1,6 +1,6 @@
 # Settings
 
-Settings is the list of server URLs. Every URL is merged into one playground. The LIVE badge names the first URL. Blank lines and duplicates are dropped, a trailing slash is removed, and a non-http URL is refused without leaving the screen.
+The server URL lives in the Advanced window, never on the LCD. Every URL is merged into one playground. Blank lines and duplicates are dropped, a trailing slash is removed, and a non-http URL is refused without leaving Advanced.
 
 ## Sub-features
 

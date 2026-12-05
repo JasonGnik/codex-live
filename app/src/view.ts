@@ -1,44 +1,46 @@
 // The LCD. It renders a snapshot. It does not read provider events.
-// An empty plain_activity, steps, attention, or started_at hides that element.
-import type { Device, Page } from "./machine";
-import { SHOWN } from "./machine";
+// A missing field is left out. Nothing on this screen is invented to fill a gap.
+import type { Device } from "./machine";
+import { PAGE_ORDER, actions, type Action, type ActionContext } from "./machine";
+import { gridFor, pageCount, sheetOf } from "./layout";
 import {
   childrenOf,
-  commas,
   ctWhen,
   displayName,
-  duration,
   esc,
-  k,
   limits,
   onTask,
   splitBots,
-  totals,
   type BotView,
   type FeedSnapshot,
 } from "./model";
 import { cycleShell, shellLabel, type LocalSettings } from "./shell";
-import { character, visualOf, type VisualState } from "./states";
-import { POOL, characterKey, characterLabel, cycleKey, spriteByKey, spriteFor, type Sprite } from "./sprites";
-import type { Agent, Attention } from "./types.gen";
+import { character, visualOf } from "./states";
+import { POOL, characterKey, characterLabel, cycleKey, defaultCharacter, spriteByKey, spriteFor, type Sprite } from "./sprites";
+import type { Agent } from "./types.gen";
 
 export type Sections = Record<string, string>;
-
-const PROV: Record<string, string> = { codex: "CODEX", claude: "CLAUDE", gemini: "GEMINI", grok: "GROK" };
-const STATE_COL: Record<VisualState, string> = {
-  working: "#b6ff3b",
-  thinking: "#ffe14a",
-  idle: "#a9b1c2",
-  done: "#828999",
-  error: "#ff3b3b",
-  worried: "#ff7ab4",
-};
 
 const ALERT = {
   finished: { kind: "fin", label: "Finished", color: "#b6ff3b" },
   error: { kind: "err", label: "Error", color: "#ff3b3b" },
   needs_you: { kind: "ask", label: "Needs you", color: "#ff2e88" },
 } as const;
+
+const INK = "#05040a";
+
+const SHORT: [RegExp, string][] = [
+  [/needs you|approv/i, "Needs you"],
+  [/login|fail/i, "Login failed"],
+  [/test/i, "Testing"],
+  [/edit/i, "Editing"],
+  [/read/i, "Reading"],
+  [/plan|sort/i, "Planning"],
+  [/search/i, "Searching"],
+  [/writ|draft/i, "Writing"],
+  [/deploy/i, "Deploying"],
+  [/draw/i, "Drawing"],
+];
 
 export interface ScreenInput {
   device: Device;
@@ -48,6 +50,8 @@ export interface ScreenInput {
   settingsError: string;
   acked: ReadonlySet<string>;
   now: number;
+  /** Screen-only reflow: full checklist, every helper, four history lines. */
+  wide: boolean;
 }
 
 export function alertKey(agent: Agent): string | null {
@@ -55,352 +59,523 @@ export function alertKey(agent: Agent): string | null {
   return `${agent.id}:${agent.attention}`;
 }
 
-function face(bot: BotView, characters: Record<string, string>): Sprite {
-  return spriteByKey(characterKey(bot.bot, characters)) ?? bot.sprite;
-}
-
 function phrase(agent: Agent): string {
   return (agent.plain_activity ?? "").trim();
 }
 
-function stepSentence(agent: Agent): string {
-  const steps = agent.steps ?? [];
-  if (!steps.length) return "";
-  const current = steps.findIndex((step) => step.status === "current");
-  const at = current >= 0 ? current : Math.max(0, steps.filter((step) => step.status === "done").length - 1);
-  const label = steps[at]?.label?.trim() ?? "";
-  if (!label) return "";
-  return `Step ${at + 1} of ${steps.length}: ${label}`;
+function face(bot: BotView, characters: Record<string, string>): Sprite {
+  return spriteByKey(characterKey(bot.bot, characters)) ?? bot.sprite;
 }
 
-function alertHtml(agent: Agent, acked: ReadonlySet<string>, small = false): string {
-  const key = alertKey(agent);
-  if (!key || acked.has(key)) return "";
-  const spec = ALERT[agent.attention as Exclude<Attention, "none">];
-  if (!spec) return "";
-  const icon =
-    spec.kind === "err"
-      ? `<svg viewBox="0 0 2 7" width="3" height="10"><rect width="2" height="4" fill="${spec.color}"/><rect y="5" width="2" height="2" fill="${spec.color}"/></svg>`
-      : spec.kind === "ask"
-        ? `<svg viewBox="0 0 5 7" width="8" height="11">${[[1, 0], [2, 0], [3, 0], [0, 1], [4, 1], [4, 2], [3, 3], [2, 4], [2, 6]].map(([x, y]) => `<rect x="${x}" y="${y}" width="1" height="1" fill="${spec.color}"/>`).join("")}</svg>`
-        : `<svg viewBox="0 0 7 6" width="11" height="9">${[[0, 3], [1, 3], [1, 4], [2, 4], [2, 5], [3, 4], [3, 3], [4, 3], [4, 2], [5, 2], [5, 1], [6, 1], [6, 0]].map(([x, y]) => `<rect x="${x}" y="${y}" width="1" height="1" fill="${spec.color}"/>`).join("")}</svg>`;
-  return `<span class="alert ${spec.kind}${small ? " sm" : ""}" role="img" aria-label="${spec.label}" style="--ac:${spec.color}">${icon}</span>`;
+function spriteForAgent(agent: Agent, characters: Record<string, string>): Sprite {
+  return spriteByKey(characterKey(agent.bot, characters)) ?? spriteFor(agent.bot);
 }
 
-function pellets(used: number | null): string {
-  if (used == null) return "";
-  const left = Math.round(100 - used);
-  const full = Math.round(left / 10);
-  const cells = Array.from({ length: 10 }, (_, i) => {
-    const on = i < full;
-    const edge = i === full - 1 && on;
-    const col = on ? (left <= 15 ? "#ff3b3b" : "#b6ff3b") : "#22262f";
-    return `<i class="pel${on ? " on" : ""}${edge ? " pel-edge" : ""}" style="background:${col}"></i>`;
-  }).join("");
-  return `<span class="pels" role="img" aria-label="Energy ${left}% of weekly usage left">${cells}</span>`;
-}
-
-function energy(snap: FeedSnapshot): string {
-  const summary = snap.summary;
-  const row = summary ? limits(summary)[0] : undefined;
-  const used = row?.percent ?? null;
-  const left = used == null ? "" : `<b>${Math.round(100 - used)}% LEFT</b>`;
-  const when = row?.resetsAtMs ? ctWhen(row.resetsAtMs) : "";
-  const countdown = row?.resetsAtMs ? `<span data-until="${row.resetsAtMs}">${duration(Math.max(0, row.resetsAtMs - Date.now()))}</span>` : "";
-  const line = used == null ? "" : `<div class="tb2">${Math.round(used)}% used${when ? ` · resets ${when}` : ""}${countdown ? " · " : ""}${countdown}</div>`;
-  const live = snap.status === "live";
-  return (
-    `<div class="tb topbar limit"><div class="tb1">${pellets(used)}${left}` +
-    `<span class="badge" title="${esc(snap.server)}">${live ? "LIVE" : snap.status === "offline" ? "OFF" : "..."}</span></div>${line}</div>`
-  );
-}
-
-function dots(page: Page): string {
-  const marks = SHOWN.map((name) => `<i class="${name === page ? "on" : ""}"></i>`).join("");
-  return `<span class="dots" role="img" aria-label="Page ${SHOWN.indexOf(page) + 1} of ${SHOWN.length}">${marks}</span>`;
-}
-
-function footer(text: string, page: Page): string {
-  return `<div class="bb footer"><span>${text}</span>${dots(page)}</div>`;
-}
-
-function hosts(snap: FeedSnapshot): string {
-  return (snap.links ?? []).map((link) => link.label).filter(Boolean).join(" ");
-}
-
-function sublab(agent: Agent): string {
-  const name = displayName(agent);
-  const status = (agent.status || agent.state || "").trim();
-  const activity = phrase(agent);
-  const started = agent.started_at ?? "";
-  return (
-    `<span class="sublab" title="${esc(activity)}" data-status="${esc(status)}" data-activity="${esc(activity)}" data-started="${esc(started)}">` +
-    `<span>${esc(name)}</span>${status ? `<span class="dim">${esc(status)}</span>` : ""}</span>`
-  );
-}
-
-function subs(bot: BotView, sprite: Sprite, now: number): string {
-  const shown = bot.subs.slice(0, 2);
-  const extra = bot.subs.length - shown.length;
-  return shown
-    .map((agent, index) => {
-      const more = index === shown.length - 1 && extra > 0 ? `<span class="more">+${extra}</span>` : "";
-      return `<div class="mini">${sublab(agent)}${character(sprite, 24, visualOf(agent, now), "", false)}${more}</div>`;
-    })
-    .join("");
-}
-
-function row(bot: BotView, sprite: Sprite, selected: boolean, input: ScreenInput): string {
-  const lead = bot.lead;
-  const state = visualOf(lead, input.now);
-  const line = phrase(lead);
-  const steps = stepSentence(lead);
-  const mins = onTask(lead.started_at, input.now);
-  const act = line
-    ? `<div class="act"><i class="sd${state === "working" ? " led-blink" : ""}" style="background:${STATE_COL[state]}"></i>${esc(line)}</div>`
-    : "";
-  const step = steps || mins != null
-    ? `<div class="stp">${steps ? `<span class="step-line">${esc(steps)}</span>` : ""}${mins != null ? `<span class="mins">${mins}m</span>` : ""}</div>`
-    : "";
-  return (
-    `<button type="button" class="row cell${selected ? " sel" : ""}" data-id="${esc(lead.id)}" data-bot="${esc(bot.bot)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
-    `<div class="par">${character(sprite, 36, state, "", false)}${alertHtml(lead, input.acked)}</div>` +
-    `<div class="meta"><div class="nm pname">${esc(bot.bot.toUpperCase())}</div>` +
-    `<span class="prov">${PROV[bot.provider] ?? ""}</span>${act}${step}</div>` +
-    `<div class="minis">${subs(bot, sprite, input.now)}</div></button>`
-  );
-}
-
-function napStrip(asleep: BotView[], characters: Record<string, string>, input: ScreenInput): string {
-  if (!asleep.length) return "";
-  const icons = asleep
-    .map((bot) => {
-      const sprite = face(bot, characters);
-      const state = visualOf(bot.lead, input.now);
-      return `<span class="ns">${character(sprite, 16, state === "error" ? "done" : state, "", false)}${alertHtml(bot.lead, input.acked, true)}</span>`;
-    })
-    .join("");
-  return (
-    `<div class="napbar"><div class="bed">${icons}<i class="blk"></i></div>` +
-    `<span class="nt1"><b>${asleep.length}</b> napping</span><span class="nt2">C: nap zone</span></div>`
-  );
-}
-
-function cotLine(line: string, mins: number | null): string {
-  const bits = [];
-  if (line) bits.push(esc(line));
-  if (mins != null) bits.push(`${mins}m`);
-  return bits.length ? `<div class="ci">${bits.join(" · ")}</div>` : "";
-}
-
-function mainSections(snap: FeedSnapshot, input: ScreenInput): Sections {
-  const summary = snap.summary!;
-  const { awake, asleep } = splitBots(summary);
-  const sections: Sections = { energy: energy(snap) };
-  if (!awake.length) {
-    const last = asleep[0];
-    const ago = last ? onTask(last.lead.last_activity_at, input.now) : null;
-    sections.scene =
-      `<div class="scene emp"><div class="et">No bots working right now</div>` +
-      `<div class="es">${asleep.length} napping${last ? ` · last: ${esc(last.bot)}` : ""}${ago != null ? ` · ${ago}m ago` : ""}</div></div>`;
-  } else {
-    const index = input.device.index % awake.length;
-    for (const [i, bot] of awake.entries()) {
-      sections[`row-${bot.lead.id}`] = row(bot, face(bot, input.appearance.characters), i === index, input);
-    }
-  }
-  sections.nap = napStrip(asleep, input.appearance.characters, input);
-  const sum = totals(summary);
-  sections.foot = footer(awake.length ? `${k(sum.tokens)} tok · ${hosts(snap)}` : `0 awake · ${hosts(snap)}`, "main");
-  return sections;
-}
-
-function napPage(snap: FeedSnapshot, input: ScreenInput): string {
-  const { awake, asleep } = splitBots(snap.summary!);
-  const index = asleep.length ? input.device.index % asleep.length : 0;
-  const cots = asleep
-    .map((bot, i) => {
-      const sprite = face(bot, input.appearance.characters);
-      const mins = onTask(bot.lead.started_at, input.now);
-      const line = phrase(bot.lead);
-      return (
-        `<button type="button" class="cot cell${i === index ? " sel" : ""}" data-id="${esc(bot.lead.id)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
-        `<div class="cs">${character(sprite, 48, "done", "", false)}${alertHtml(bot.lead, input.acked)}<i class="z z1">z</i><i class="z z2">z</i></div>` +
-        `<div class="blk"></div><div class="cn pname">${esc(bot.bot.toUpperCase())}</div>` +
-        `<span class="prov">${PROV[bot.provider] ?? ""}</span>` +
-        cotLine(line, mins) +
-        `</button>`
-      );
-    })
-    .join("");
-  return (
-    energy(snap) +
-    `<div class="nh"><span class="nt">SLEEPING</span><span>${asleep.length} asleep</span></div>` +
-    `<div class="cots">${cots || `<div class="es">Nobody is sleeping.</div>`}</div>` +
-    `<div class="hint"><button type="button" data-act="next" data-tauri-drag-region="false">A pick</button> · <button type="button" data-act="open" data-tauri-drag-region="false">B peek</button> · <button type="button" data-act="page" data-tauri-drag-region="false">C page</button></div>` +
-    footer(`${awake.length} awake · ${asleep.length} napping`, "nap")
-  );
-}
-
-function nowLine(activity: string): string {
-  if (!activity.trim()) return "";
-  const match = /^running ([\w.-]+): (.*)$/.exec(activity);
-  if (!match) return `<div class="now kv"><span>NOW</span><span class="ell" title="${esc(activity)}">${esc(activity)}</span></div>`;
-  return `<div class="now kv"><span>NOW</span><b>${esc(match[1])}</b> <span class="ell" title="${esc(match[2])}">${esc(match[2])}</span></div>`;
-}
-
-function tokenBlock(agent: Agent, sprite: Sprite): string {
-  const t = agent.tokens;
-  const model = [agent.model, agent.reasoning_effort].filter(Boolean).join(" · ");
-  const head = `<div class="sechead"><span class="px">TOKENS</span><span class="mdl dim small">${esc(model)}</span></div>`;
-  if (t.source !== "rollout") {
-    return (
-      head +
-      `<div class="tokrow"><span class="soft">Total</span><b>${commas(t.total)}</b></div>` +
-      `<div class="note dim">No breakdown recorded for this session (${t.source === "db_total" ? "DB total only" : "no token events"}). Counts only, no prices.</div>`
-    );
-  }
-  const fresh = typeof t.new_tokens === "number" ? t.new_tokens : t.uncached_input + t.output;
-  const rows: [string, number, string][] = [
-    ["uncached in", t.uncached_input, ""],
-    ["output", t.output, ""],
-    ["↳ reasoning", t.reasoning, "sub"],
-  ];
-  const max = Math.max(t.uncached_input, t.output, 1);
-  return (
-    head +
-    `<div class="th" data-new="${fresh}"><span>NEW TOKENS (cached not counted)</span><span>${k(fresh)}</span></div>` +
-    rows
-      .map(
-        ([label, value, cls]) =>
-          `<div class="tokrow tr ${cls}"><span class="tl soft">${label}</span><span class="tbar"><i style="width:${Math.max(2, Math.round((90 * value) / max))}px;background:${sprite.color}"></i></span><b>${commas(value)}</b></div>`,
-      )
-      .join("") +
-    `<div class="tokrow tr cached"><span class="tl">cached · reused</span><b>${commas(t.cached_input)}</b></div>` +
-    `<div class="note dim">counts only, no prices · cached input isn't fresh spend</div>`
-  );
-}
-
-function drillPage(snap: FeedSnapshot, agent: Agent, input: ScreenInput): string {
-  const summary = snap.summary!;
-  const sprite = spriteByKey(characterKey(agent.bot, input.appearance.characters)) ?? spriteFor(agent.bot);
-  const state = visualOf(agent, input.now);
-  const line = phrase(agent);
-  const steps = stepSentence(agent);
-  const mins = onTask(agent.started_at, input.now);
-  const kids = childrenOf(summary, agent.id).slice(0, 2);
-  const minis = kids
-    .map((kid) => `<div class="mini">${sublab(kid)}${character(sprite, 24, visualOf(kid, input.now), "", false)}</div>`)
-    .join("");
-  const chip = line ? `<span class="chip${state === "worried" ? " stuck" : ""}">${esc(line)}</span>` : "";
-  const time = mins != null ? `<span class="up">${mins} min on task</span>` : "";
-  return (
-    `<div class="lcd-in drill" style="--c:${sprite.color}">` +
-    `<div class="dh"><div class="par">${character(sprite, 36, state, "", false)}${alertHtml(agent, input.acked)}</div>` +
-    `<div class="dht"><div class="nm pname big">${esc(agent.bot.toUpperCase())}</div>` +
-    `<div class="r2">${chip}${time}</div><div class="mdl">${esc([agent.model, agent.reasoning_effort].filter(Boolean).join(" · "))}</div></div></div>` +
-    nowLine(agent.current_activity) +
-    (steps ? `<div class="steps"><div class="sh"><span>${esc(steps.toUpperCase())}</span></div></div>` : "") +
-    (minis ? `<div class="dsubs"><span>SUBS</span>${minis}</div>` : "") +
-    `<div class="toks">${tokenBlock(agent, sprite)}</div>` +
-    `<button type="button" class="hint" data-act="open" data-tauri-drag-region="false">B back</button></div>`
-  );
-}
-
-function settingsPage(snap: FeedSnapshot, input: ScreenInput): Sections {
-  const summary = snap.summary;
-  const names = summary
-    ? [...new Set(summary.agents.filter((agent) => !agent.parent_id).map((agent) => agent.bot))].sort()
+export function settingsIds(snap: FeedSnapshot | undefined): string[] {
+  const names = snap?.summary
+    ? [...new Set(snap.summary.agents.filter((agent) => !agent.parent_id).map((agent) => agent.bot))].sort()
     : [];
-  const rows = ["__shell__", ...names];
-  const index = rows.length ? input.device.index % rows.length : 0;
-  const shell = input.appearance.shell || "lemon-pop";
-  const tiles = ["lemon-pop", "smoke", "bubble"]
-    .map(
-      (id) =>
-        `<button type="button" class="tile${id === shell ? " on" : ""}" data-shell-pick="${id}" data-tauri-drag-region="false"><span>${shellLabel(id)}</span></button>`,
-    )
-    .join("");
-  const characters = names
-    .map((bot, i) => {
-      const key = characterKey(bot, input.appearance.characters);
-      const sprite = spriteByKey(key) ?? spriteFor(bot);
-      const on = index === i + 1;
-      return (
-        `<button type="button" class="cr${on ? " sel" : ""}" style="--c:${sprite.color}" data-pick="${esc(bot)}" data-tauri-drag-region="false">` +
-        `<span class="cs2">${character(sprite, 16, "idle", "", false)}</span>` +
-        `<span class="cb">${esc(bot)}</span>` +
-        `<span class="cv"><span class="cvn">${esc(characterLabel(key))}</span><span class="ix">${POOL.indexOf(key as (typeof POOL)[number]) + 1}/${POOL.length}</span></span></button>`
-      );
-    })
-    .join("");
-  const pressed = input.launchAtLogin ? "true" : "false";
-  const notify = input.appearance.notifications !== false ? "true" : "false";
-  return {
-    energy: energy(snap),
-    head: `<div class="sth"><span class="nt">SETTINGS</span><span class="dim">${index === 0 ? "B cycles the shell" : "B cycles the character"}</span></div>`,
-    shell: `<div class="sec"><span class="px">SHELL</span></div><div class="tiles${index === 0 ? " sel" : ""}">${tiles}</div>`,
-    cast: `<div class="sec"><span class="px">CHARACTERS</span><em>${POOL.length}</em></div><div class="crs">${characters}</div>`,
-    form:
-      `<div class="settings"><div class="sechead"><span class="px">SERVERS</span><span class="dim small">one URL per line</span></div>` +
-      `<textarea id="servers" spellcheck="false" rows="3" data-tauri-drag-region="false">${esc(input.servers.join("\n"))}</textarea></div>`,
-    error: `<div class="settings err small">${esc(input.settingsError)}</div>`,
-    actions:
-      `<div class="settings buttons">` +
-      `<button class="btn" data-act="save" data-tauri-drag-region="false">SAVE</button>` +
-      `<button type="button" class="recent${input.launchAtLogin ? " on" : ""}" data-act="login" data-tauri-drag-region="false" aria-pressed="${pressed}">LAUNCH AT LOGIN</button>` +
-      `<button type="button" class="recent${notify === "true" ? " on" : ""}" data-act="notify" data-tauri-drag-region="false" aria-pressed="${notify}">NOTIFY</button>` +
-      `<button class="btn" data-act="quit" data-tauri-drag-region="false">QUIT GROKAGATCHI</button></div>`,
-    foot: footer("A move · B change · C page", "settings"),
-  };
+  return ["__shell__", ...names, "__github__", "__advanced__"];
 }
 
 export function idsFor(snap: FeedSnapshot | undefined, device: Device, _appearance: LocalSettings): string[] {
-  if (device.page === "settings") {
-    const names = snap?.summary
-      ? [...new Set(snap.summary.agents.filter((agent) => !agent.parent_id).map((agent) => agent.bot))].sort()
-      : [];
-    return ["__shell__", ...names];
-  }
-  if (!snap?.summary) return [];
+  if (device.page === "settings") return settingsIds(snap);
+  if (!snap?.summary || device.page === "friends") return [];
   const { awake, asleep } = splitBots(snap.summary);
-  const list = device.page === "nap" ? asleep : awake;
-  return list.map((bot) => bot.lead.id);
+  if (device.drill || device.page === "main") return awake.map((bot) => bot.lead.id);
+  return asleep.map((bot) => bot.lead.id);
+}
+
+function agentName(snap: FeedSnapshot | undefined, id: string): string {
+  const agent = snap?.summary?.agents.find((item) => item.id === id);
+  return agent?.bot ?? "";
+}
+
+function settingsVerb(id: string, appearance: LocalSettings): string {
+  if (id === "__github__") return "Connect GitHub";
+  if (id === "__advanced__") return "Open Advanced";
+  if (!id || id === "__shell__") return `Next shell: ${shellLabel(cycleShell(appearance.shell, 1))}`;
+  return "Next character";
+}
+
+/** The same context `reduce` reads. The footer is this list. */
+export function controlContext(snap: FeedSnapshot | undefined, input: ScreenInput): ActionContext {
+  const ids = idsFor(snap, input.device, input.appearance);
+  const awake = snap?.summary ? splitBots(snap.summary, input.now).awake.map((bot) => bot.lead.id) : [];
+  const settings = settingsIds(snap);
+  const selected = input.device.page === "settings" ? settings[input.device.index] ?? "__shell__" : "";
+  return {
+    ids,
+    awake,
+    nameOf: (id) => agentName(snap, id),
+    settingsVerb: settingsVerb(selected, input.appearance),
+    paged: awake.length >= 10,
+    githubIndex: Math.max(0, settings.indexOf("__github__")),
+  };
+}
+
+function friendsUnlocked(snap: FeedSnapshot): boolean {
+  const extra = snap.summary as unknown as { github?: { connected?: boolean } } | null;
+  return extra?.github?.connected === true;
+}
+
+function alertHtml(agent: Agent, _acked: ReadonlySet<string>): string {
+  const kind: keyof typeof ALERT | "" =
+    agent.attention === "needs_you"
+      ? "needs_you"
+      : agent.state === "error" || agent.attention === "error"
+        ? "error"
+        : agent.attention === "finished"
+          ? "finished"
+          : "";
+  const spec = kind ? ALERT[kind] : undefined;
+  if (!spec) return "";
+  const icon =
+    spec.kind === "err"
+      ? `<svg viewBox="0 0 2 7" width="3" height="10"><rect width="2" height="4" fill="${INK}"/><rect y="5" width="2" height="2" fill="${INK}"/></svg>`
+      : spec.kind === "ask"
+        ? `<svg viewBox="0 0 5 7" width="8" height="11">${[[1, 0], [2, 0], [3, 0], [0, 1], [4, 1], [4, 2], [3, 3], [2, 4], [2, 6]].map(([x, y]) => `<rect x="${x}" y="${y}" width="1" height="1" fill="${INK}"/>`).join("")}</svg>`
+        : `<svg viewBox="0 0 7 6" width="11" height="9">${[[0, 3], [1, 3], [1, 4], [2, 4], [2, 5], [3, 4], [3, 3], [4, 3], [4, 2], [5, 2], [5, 1], [6, 1], [6, 0]].map(([x, y]) => `<rect x="${x}" y="${y}" width="1" height="1" fill="${INK}"/>`).join("")}</svg>`;
+  return `<span class="alert ${spec.kind}" role="img" aria-label="${spec.label}" style="--ac:${spec.color}">${icon}</span>`;
+}
+
+function tone(agent: Agent): string {
+  if (agent.attention === "needs_you") return "ask";
+  if (agent.state === "error" || agent.attention === "error") return "err";
+  return "";
+}
+
+function shortLabel(agent: Agent): string {
+  if (agent.attention === "needs_you") return "Needs you";
+  const line = phrase(agent);
+  if (agent.state === "error" || agent.attention === "error") {
+    const hit = SHORT.find(([pattern]) => pattern.test(line));
+    return hit ? hit[1] : "Error";
+  }
+  const hit = SHORT.find(([pattern]) => pattern.test(line));
+  if (hit) return hit[1];
+  const word: Record<string, string> = { working: "Working", thinking: "Thinking", idle: "Idle", done: "Done", error: "Error" };
+  return word[agent.state] ?? "";
+}
+
+function chip(agent: Agent): { text: string; cls: string } {
+  if (agent.attention === "needs_you") return { text: "Needs you", cls: "ask" };
+  if (agent.state === "error" || agent.attention === "error") return { text: "Error", cls: "err" };
+  const word: Record<string, string> = { working: "Working", thinking: "Thinking", idle: "Idle", done: "Done" };
+  return { text: word[agent.state] ?? agent.state, cls: "" };
+}
+
+function clock(mins: number | null, words: boolean): string {
+  if (mins == null) return "";
+  if (mins < 60) return words ? `${mins} min` : `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const rest = mins % 60;
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
+}
+
+function runK(n: number): string {
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  return String(n);
+}
+
+function bolt(): string {
+  return `<svg class="bolt" width="10" height="12" viewBox="0 0 5 6" shape-rendering="crispEdges"><path fill="#ffe14a" d="M2 0h3L3 2h2L1 6l1-3H0z"/></svg>`;
+}
+
+function energy(snap: FeedSnapshot): string {
+  const row = snap.summary ? limits(snap.summary)[0] : undefined;
+  if (row?.percent == null) return "";
+  const left = Math.max(0, Math.min(100, Math.round(100 - row.percent)));
+  const on = Math.round((left / 100) * 6);
+  const cells = Array.from({ length: 6 }, (_, i) => `<i class="${i < on ? "on" : ""}"></i>`).join("");
+  const hue = left <= 15 ? "#ff3b3b" : "#b6ff3b";
+  return `<span class="v-en" role="img" aria-label="${left}% of weekly limit left" style="color:${hue}">${bolt()}<span class="v-pel">${cells}</span>${left}% left</span>`;
+}
+
+function dots(page: (typeof PAGE_ORDER)[number] | "bot"): string {
+  const shown = page === "bot" ? "main" : page;
+  const marks = PAGE_ORDER.map((name) => `<i class="${name === shown ? "on" : ""}"></i>`).join("");
+  return `<span class="v-dots" role="img" aria-label="Page ${PAGE_ORDER.indexOf(shown) + 1} of ${PAGE_ORDER.length}">${marks}</span>`;
+}
+
+function footer(list: Action[], page: (typeof PAGE_ORDER)[number] | "bot"): string {
+  const button = (action: Action) =>
+    `<button type="button" class="v-k" data-act="${action.input}" data-tauri-drag-region="false"><span class="kc">${action.key}</span><span class="kn">${esc(action.label)}</span></button>`;
+  const primary = list.filter((action) => action.key === "B");
+  const rest = list.filter((action) => action.key !== "B");
+  const top = primary.length ? primary : rest;
+  const bottom = primary.length ? rest : [];
+  return (
+    `<div class="v-ft"><div class="v-fl">${top.map(button).join("")}</div>` +
+    `<div class="v-fl">${bottom.map(button).join("")}${dots(page)}</div></div>`
+  );
+}
+
+function header(title: string, snap: FeedSnapshot, mid = ""): string {
+  return `<div class="v-hd"><span class="v-t">${esc(title)}</span>${mid}${energy(snap)}</div>`;
+}
+
+function pips(steps: { status: string }[]): string {
+  return `<span class="pips">${steps
+    .map((step) => `<i class="${step.status === "done" ? "d" : step.status === "current" ? "c" : ""}"></i>`)
+    .join("")}</span>`;
+}
+
+function tileClass(agent: Agent, selected: boolean, span = false): string {
+  return `vtl${tone(agent) ? ` ${tone(agent)}` : ""}${selected ? " sel" : ""}${span ? " span" : ""}`;
+}
+
+function tileNine(bot: BotView, input: ScreenInput, selected: boolean): string {
+  const lead = bot.lead;
+  const mins = onTask(lead.started_at, input.now);
+  const time = clock(mins, false);
+  const sprite = face(bot, input.appearance.characters);
+  return (
+    `<button type="button" class="${tileClass(lead, selected)}" data-id="${esc(lead.id)}" data-bot="${esc(bot.bot)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
+    `<div class="t-top"><span class="t-pet">${character(sprite, 20, visualOf(lead, input.now), "", false)}${alertHtml(lead, input.acked)}</span>` +
+    `${time ? `<span class="t-time">${time}</span>` : ""}</div>` +
+    `<div class="t-nm one">${esc(bot.bot)}</div><div class="t-ln one${tone(lead) ? ` ${tone(lead)}` : ""}">${esc(shortLabel(lead))}</div></button>`
+  );
+}
+
+function tileFour(bot: BotView, input: ScreenInput, selected: boolean, span = false): string {
+  const lead = bot.lead;
+  const mins = onTask(lead.started_at, input.now);
+  const time = clock(mins, true);
+  const sprite = face(bot, input.appearance.characters);
+  const steps = lead.steps ?? [];
+  const current = steps.findIndex((step) => step.status === "current");
+  const at = current >= 0 ? current + 1 : steps.filter((step) => step.status === "done").length;
+  const pip = steps.length ? `<span class="pipl">${pips(steps)}${at}/${steps.length}</span>` : "";
+  const line = phrase(lead);
+  return (
+    `<button type="button" class="${tileClass(lead, selected, span)}" data-id="${esc(lead.id)}" data-bot="${esc(bot.bot)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
+    `<div class="t-top"><span class="t-pet">${character(sprite, 32, visualOf(lead, input.now), "", false)}${alertHtml(lead, input.acked)}</span>` +
+    `<span class="t-r">${time ? `<span class="t-time">${esc(time)}</span>` : ""}${pip}</span></div>` +
+    `<div class="t-nm one">${esc(bot.bot)}</div>` +
+    `${line ? `<div class="t-ln t-cl${tone(lead) ? ` ${tone(lead)}` : ""}">${esc(line)}</div>` : ""}</button>`
+  );
+}
+
+function tileOne(bot: BotView, input: ScreenInput, snap: FeedSnapshot): string {
+  const lead = bot.lead;
+  const sprite = face(bot, input.appearance.characters);
+  const line = phrase(lead);
+  const mins = onTask(lead.started_at, input.now);
+  const steps = lead.steps ?? [];
+  const current = steps.findIndex((step) => step.status === "current");
+  const at = current >= 0 ? current : steps.findIndex((step) => step.status !== "done");
+  const step = at >= 0 ? steps[at] : undefined;
+  const helpers = bot.subs;
+  const working = helpers.filter((agent) => agent.state === "working").length;
+  const thinking = helpers.filter((agent) => agent.state === "thinking").length;
+  const faces = helpers.slice(0, 3).map((agent) => character(sprite, 16, visualOf(agent, input.now), "", false)).join("");
+  const bits = [`${working} working`, `${thinking} thinking`].filter((bit) => !bit.startsWith("0"));
+  const summary = helpers.length ? `${helpers.length} helper${helpers.length === 1 ? "" : "s"}${bits.length ? `: ${bits.join(", ")}` : ""}` : "";
+  const row = snap.summary ? limits(snap.summary)[0] : undefined;
+  const reset = row?.resetsAtMs ? `Weekly limit resets ${ctWhen(row.resetsAtMs)}` : "";
+  return (
+    `<button type="button" class="${tileClass(lead, true)}" data-id="${esc(lead.id)}" data-bot="${esc(bot.bot)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
+    `<div class="big"><span class="t-pet">${character(sprite, 64, visualOf(lead, input.now), "", false)}${alertHtml(lead, input.acked)}</span>` +
+    `<div class="big-copy"><div class="big-nm one">${esc(bot.bot)}</div>` +
+    `${line ? `<div class="big-ln">${esc(line)}</div>` : ""}` +
+    `${mins != null ? `<div class="row2">${clock(mins, true)} on task</div>` : ""}</div></div>` +
+    `${step ? `<div class="pipl step-line">${pips(steps)}<span class="one">Step ${at + 1} of ${steps.length}: ${esc(step.label)}</span></div>` : ""}` +
+    `${summary ? `<div class="hl">${faces}<span class="helper-sum">${esc(summary)}</span></div>` : ""}` +
+    `${reset ? `<div class="wk one">${esc(reset)}</div>` : ""}</button>`
+  );
+}
+
+function pager(index: number, count: number): string {
+  const pages = pageCount(count);
+  const sheet = sheetOf(index, count) + 1;
+  return (
+    `<span class="v-pg"><button type="button" class="pg" data-sheet="-1" data-tauri-drag-region="false" aria-label="Previous page">◂</button>` +
+    `<span>${sheet}/${pages}</span>` +
+    `<button type="button" class="pg" data-sheet="1" data-tauri-drag-region="false" aria-label="Next page">▸</button></span>`
+  );
+}
+
+function mainView(snap: FeedSnapshot, input: ScreenInput, list: Action[]): { mode: string; sections: Sections } {
+  const { awake, asleep } = splitBots(snap.summary!, input.now);
+  const grid = gridFor(awake.length);
+  if (!awake.length) {
+    const last = asleep[0];
+    const ago = last ? onTask(last.lead.last_activity_at, input.now) : null;
+    const pets = asleep
+      .slice(0, 5)
+      .map((bot) => character(face(bot, input.appearance.characters), 24, "done", "", false))
+      .join("");
+    return {
+      mode: "v empty",
+      sections: {
+        head: header("WORKING 0", snap),
+        scene:
+          `<div class="vemp">${pets ? `<div class="slp">${pets}<i class="zz z1">z</i><i class="zz z2">z</i></div>` : ""}` +
+          `<div class="t1">No bots working right now</div>` +
+          `<div class="t2">${asleep.length} sleeping</div>` +
+          `${last ? `<div class="t2">Last: ${esc(last.bot)}${ago != null ? `, ${ago} min ago` : ""}</div>` : ""}</div>`,
+        foot: footer(list, "main"),
+      },
+    };
+  }
+  const sheet = awake.length >= 10 ? sheetOf(input.device.index, awake.length) : 0;
+  const size = grid.pageSize;
+  const shown = awake.length >= 10 ? awake.slice(sheet * size, sheet * size + size) : awake;
+  const sections: Sections = {
+    head: header(`WORKING ${awake.length}`, snap, awake.length >= 10 ? pager(input.device.index, awake.length) : ""),
+  };
+  shown.forEach((bot, i) => {
+    const global = sheet * size + i;
+    const on = input.device.index === global;
+    const span = grid.bucket === "stack" && i === 2;
+    const html =
+      grid.bucket === "one"
+        ? tileOne(bot, input, snap)
+        : grid.bucket === "nine"
+          ? tileNine(bot, input, on)
+          : tileFour(bot, input, on, span);
+    sections[`tile-${bot.lead.id}`] = html;
+  });
+  sections.foot = footer(list, "main");
+  return { mode: `v ${grid.bucket}`, sections };
+}
+
+function tokenLine(agent: Agent): string {
+  const tokens = agent.tokens;
+  if (!tokens || tokens.source !== "rollout") return "";
+  const fresh = tokens.new_tokens;
+  if (fresh <= 0 && tokens.cached_input <= 0) return "";
+  const head = `<b>${runK(fresh)} tokens this run</b>`;
+  const cache = tokens.cached_input > 0 ? `<span> · ${runK(tokens.cached_input)} from cache</span>` : "";
+  return `<div class="ln tok">${head}${cache}</div>`;
+}
+
+function historyLines(agent: Agent, wide: boolean): string[] {
+  const lines = (agent.recent_log ?? [])
+    .filter((entry) => entry.kind === "message")
+    .map((entry) => entry.text.trim())
+    .filter((text) => text && !/exec_|apply_patch|function_call|error: exit/i.test(text));
+  return lines.slice(-1 * (wide ? 4 : 2)).reverse();
+}
+
+function botView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, list: Action[]): { mode: string; sections: Sections } {
+  const sprite = spriteForAgent(agent, input.appearance.characters);
+  const state = visualOf(agent, input.now);
+  const line = phrase(agent);
+  const mins = onTask(agent.started_at, input.now);
+  const status = chip(agent);
+  const steps = agent.steps ?? [];
+  const current = steps.findIndex((step) => step.status === "current");
+  const cursor = current >= 0 ? current : Math.max(0, steps.findIndex((step) => step.status !== "done"));
+  const shownSteps = steps.length
+    ? input.wide
+      ? steps.map((_, index) => index)
+      : [cursor, cursor + 1].filter((index) => index >= 0 && index < steps.length)
+    : [];
+  const currentIndex = cursor;
+  const checklist = shownSteps
+    .map((index) => {
+      const step = steps[index];
+      const kind = index < currentIndex || step.status === "done" ? "done" : index === currentIndex || step.status === "current" ? "cur" : "todo";
+      const mark = kind === "done" ? "✓" : kind === "cur" ? "▶" : "☐";
+      return `<div class="ln ${kind === "cur" ? "" : kind}"><span class="ck">${mark}</span><span class="one">${esc(step.label)}</span></div>`;
+    })
+    .join("");
+  const stepHead = steps.length
+    ? `<div class="ln"><span class="lbl">Steps</span>${pips(steps)}<span class="step-count">${Math.min(steps.length, currentIndex + 1)} of ${steps.length}</span></div>${checklist}`
+    : "";
+  const kids = childrenOf(snap.summary!, agent.id);
+  const visible = input.wide ? kids : kids.slice(0, 3);
+  const extra = kids.length - visible.length;
+  const rows = visible
+    .map((kid) => {
+      const activity = phrase(kid);
+      const word = (kid.status || kid.state || "").trim();
+      return (
+        `<div class="hr" data-status="${esc(word)}" data-activity="${esc(activity)}" data-started="${esc(kid.started_at ?? "")}">` +
+        `${character(sprite, 16, visualOf(kid, input.now), "", false)}` +
+        `<span class="hn one">${esc(displayName(kid))}</span>` +
+        `<span class="hl2 one">${esc(activity)}</span>` +
+        `<span class="hs s-${esc(kid.state)}">${esc(word)}</span></div>`
+      );
+    })
+    .join("");
+  const helpers = kids.length
+    ? `<div class="bp-sec"><div class="h-t"><span>HELPERS ${kids.length}</span>${extra > 0 ? `<em>+${extra} more</em>` : ""}</div>${rows}</div>`
+    : "";
+  const earlier = historyLines(agent, input.wide);
+  const past = earlier.length
+    ? `<div class="bp-sec">${earlier
+        .map((text, index) => `<div class="ln"><span class="lbl">${index === 0 ? "Earlier" : ""}</span><span class="one">${esc(text)}</span></div>`)
+        .join("")}</div>`
+    : "";
+  const tokens = tokenLine(agent);
+  const now = line ? `<div class="ln"><span class="lbl">Now</span><span class="one">${esc(line)}</span></div>` : "";
+  const body =
+    `<div class="bp" style="--c:${sprite.color}"><div class="bp-h"><span class="t-pet">${character(sprite, 28, state, "", false)}${alertHtml(agent, input.acked)}</span>` +
+    `<div class="bp-copy"><div class="bp-nm one">${esc(agent.bot.toUpperCase())}</div>` +
+    `<div class="bp-st"><span class="vchip ${status.cls}">${esc(status.text)}</span>` +
+    `${mins != null ? `<span>${clock(mins, true)} on task</span>` : ""}</div></div></div>` +
+    `${now || stepHead || tokens ? `<div class="bp-sec">${now}${stepHead}${tokens}</div>` : ""}` +
+    `${helpers}${past}</div>`;
+  return { mode: "v bot", sections: { body, foot: footer(list, "bot") } };
+}
+
+function sleepingView(snap: FeedSnapshot, input: ScreenInput, list: Action[]): { mode: string; sections: Sections } {
+  const { asleep } = splitBots(snap.summary!, input.now);
+  const index = asleep.length ? input.device.index % asleep.length : 0;
+  const cots = asleep
+    .map((bot, i) => {
+      const lead = bot.lead;
+      const sprite = face(bot, input.appearance.characters);
+      const ago = lead.started_at ? onTask(lead.last_activity_at, input.now) : null;
+      const state = lead.state === "done" || lead.attention === "finished" ? "done" : "idle";
+      const line = ago == null ? "" : state === "done" ? `done ${clock(ago, false)} ago` : `idle ${clock(ago, false)}`;
+      const badge = lead.attention === "finished" ? alertHtml({ ...lead, attention: "finished" }, input.acked) : "";
+      return (
+        `<button type="button" class="vcot${i === index ? " sel" : ""}" data-id="${esc(lead.id)}" data-bot="${esc(bot.bot)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
+        `<div class="vcs"><i class="vpil"></i>${character(sprite, 32, "done", "", false)}<i class="zz z1">z</i><i class="zz z2">z</i>${badge}</div>` +
+        `<div class="vblk"></div><div class="vcn one">${esc(bot.bot)}</div>${line ? `<div class="vci">${esc(line)}</div>` : ""}</button>`
+      );
+    })
+    .join("");
+  return {
+    mode: "v sleeping",
+    sections: {
+      head: header(`SLEEPING ${asleep.length}`, snap),
+      body:
+        `<div class="cots">${cots || `<div class="t2">Nobody is sleeping.</div>`}</div>` +
+        `<div class="wake">Wakes on a new task, error or needs-you</div>`,
+      foot: footer(list, "sleeping"),
+    },
+  };
+}
+
+function lockIcon(): string {
+  const rows = ["....KKKK....", "...KggggK...", "..Kg....gK..", "..Kg....gK..", "..Kg....gK..", ".KKKKKKKKKK.", ".KWWWWWWWWK.", ".KWWWKKWWWK.", ".KWWWKKWWWK.", ".KWWWWWWWWK.", ".KWWWWWWWWK.", ".KKKKKKKKKK."];
+  const pal: Record<string, string> = { K: "#05040a", g: "#a9b1c2", W: "#f4f1e8" };
+  const rects = rows
+    .flatMap((row, y) => [...row].map((ch, x) => (ch === "." ? "" : `<rect x="${x}" y="${y}" width="1" height="1" fill="${pal[ch]}"/>`)))
+    .join("");
+  return `<svg width="40" height="40" viewBox="0 0 12 12" shape-rendering="crispEdges" role="img" aria-label="Locked">${rects}</svg>`;
+}
+
+function githubMark(): string {
+  const rows = ["....KKKK....", "..KKKKKKKK..", ".KKKKKKKKKK.", ".KK.KKKK.KK.", "KKK......KKK", "KK........KK", "KK........KK", "KKK......KKK", ".KKK....KKK.", ".K.KK..KKKK.", "..KKK..KKK..", "....K..K...."];
+  const rects = rows
+    .flatMap((row, y) => [...row].map((ch, x) => (ch === "K" ? `<rect x="${x}" y="${y}" width="1" height="1"/>` : "")))
+    .join("");
+  return `<svg width="14" height="14" viewBox="0 0 12 12" shape-rendering="crispEdges" fill="#05040a">${rects}</svg>`;
+}
+
+function friendsView(snap: FeedSnapshot, list: Action[]): { mode: string; sections: Sections } {
+  const open = friendsUnlocked(snap);
+  const body = open
+    ? `<div class="lock"><div class="t1">Friends</div><div class="t2">GitHub is connected.</div></div>`
+    : `<div class="lock">${lockIcon()}<div class="t1">Friends is locked</div><div class="t2">Connect GitHub in Settings to unlock</div>` +
+      `<button type="button" class="go" data-act="open" data-tauri-drag-region="false">Go to Connect GitHub</button></div>`;
+  return {
+    mode: "v friends",
+    sections: { head: header("FRIENDS", snap), body, foot: footer(list, "friends") },
+  };
+}
+
+function settingsView(snap: FeedSnapshot, input: ScreenInput, list: Action[]): { mode: string; sections: Sections } {
+  const ids = settingsIds(snap);
+  const index = ids.length ? input.device.index % ids.length : 0;
+  const shell = input.appearance.shell || "lemon-pop";
+  const eggs: Record<string, string> = { "lemon-pop": "#ffe14a", smoke: "#d5d8e0", bubble: "#ff7eb6" };
+  const tiles = ["lemon-pop", "smoke", "bubble"]
+    .map(
+      (id) =>
+        `<button type="button" class="vtile${id === shell ? " on" : ""}" data-shell-pick="${id}" data-tauri-drag-region="false"><i class="egglet" style="background:${eggs[id]}"></i><span>${esc(shellLabel(id))}</span></button>`,
+    )
+    .join("");
+  const names = ids.filter((id) => !id.startsWith("__"));
+  const rows = names
+    .map((bot) => {
+      const key = characterKey(bot, input.appearance.characters);
+      const sprite = spriteByKey(key) ?? spriteFor(bot);
+      const on = ids[index] === bot;
+      const at = POOL.indexOf(key as (typeof POOL)[number]);
+      return (
+        `<button type="button" class="vcr${on ? " sel" : ""}" data-pick="${esc(bot)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
+        `${character(sprite, 14, "idle", "", false)}<span class="vcb one">${esc(bot)}</span>` +
+        `<span class="vcv"><span class="cvn">${esc(characterLabel(key))}</span><span class="vix">${at + 1}/13</span></span></button>`
+      );
+    })
+    .join("");
+  const githubOn = ids[index] === "__github__";
+  const advancedOn = ids[index] === "__advanced__";
+  const note = input.settingsError.startsWith("GitHub") ? `<div class="t2 github-note">${esc(input.settingsError)}</div>` : "";
+  return {
+    mode: "v settings",
+    sections: {
+      head: `<div class="v-hd"><span class="v-t">SETTINGS</span></div>`,
+      shell: `<div class="vsl"><span>SHELL</span></div><div class="vtiles${index === 0 ? " sel" : ""}">${tiles}</div>`,
+      cast: `<div class="vsl"><span>CHARACTERS</span><em>${POOL.length} to pick from</em></div><div class="vcrs">${rows}</div>`,
+      actions:
+        `<div class="gh"><button type="button" class="ghb${githubOn ? " sel" : ""}" data-go="__github__" data-tauri-drag-region="false">${githubMark()}<span>Connect GitHub</span></button>` +
+        `<button type="button" class="adv${advancedOn ? " sel" : ""}" data-go="__advanced__" data-tauri-drag-region="false">Advanced…</button></div>${note}`,
+      foot: footer(list, "settings"),
+    },
+  };
 }
 
 export function deviceView(snap: FeedSnapshot, input: ScreenInput): { mode: string; sections: Sections } {
-  if (input.device.page === "settings") return { mode: "settings", sections: settingsPage(snap, input) };
+  const list = actions(input.device, controlContext(snap, input));
+  if (input.device.page === "settings") return settingsView(snap, input, list);
+  if (input.device.page === "friends") return friendsView(snap, list);
   const summary = snap.summary;
   if (input.device.drill && summary) {
     const agent = summary.agents.find((item) => item.id === input.device.drill);
-    if (agent) return { mode: "drill", sections: { body: drillPage(snap, agent, input) } };
+    if (agent) return botView(snap, agent, input, list);
   }
-  if (input.device.page === "nap") return { mode: "nap", sections: { body: napPage(snap, input) } };
-  return { mode: "main", sections: mainSections(snap, input) };
+  if (input.device.page === "sleeping" && summary) return sleepingView(snap, input, list);
+  if (!summary) return { mode: "v empty", sections: { head: header("WORKING", snap), foot: footer(list, "main") } };
+  return mainView(snap, input, list);
 }
 
 export function applyEdit(appearance: LocalSettings, snap: FeedSnapshot | undefined, device: Device, dir: 1 | -1): LocalSettings {
   const ids = idsFor(snap, device, appearance);
   const target = ids[device.index] ?? ids[0];
-  if (!target || target === "__shell__") {
+  if (!target || target === "__shell__" || target === "__github__" || target === "__advanced__") {
     return { ...appearance, shell: cycleShell(appearance.shell, dir) };
   }
   const next = cycleKey(characterKey(target, appearance.characters), dir);
-  return { ...appearance, characters: { ...appearance.characters, [target]: next } };
+  const characters = { ...appearance.characters };
+  if (next === defaultCharacter(target)) delete characters[target];
+  else characters[target] = next;
+  return { ...appearance, characters };
 }
 
 export function offlineView(snap: FeedSnapshot): Sections {
   const offline = snap.status === "offline";
   const sprite = spriteFor("Grokagatchi");
   return {
-    top: energy(snap),
+    head: `<div class="v-hd"><span class="v-t">${offline ? "OFFLINE" : "CONNECTING"}</span></div>`,
     body:
-      `<div class="offline${offline ? " cell-err" : ""}"><div class="offline-spr">${character(sprite, 72, offline ? "error" : "thinking")}</div>` +
-      `<div class="px big" style="color:${offline ? "#ff3b3b" : "#f4f1e8"}">${offline ? "CAN'T REACH SERVER" : "CONNECTING"}</div>` +
-      `<div class="url">${esc(snap.server)}</div>` +
-      (offline && snap.error ? `<div class="err">${esc(snap.error)}</div>` : "") +
-      `<div class="buttons">${offline ? `<button class="btn" data-act="retry" data-tauri-drag-region="false">RETRY</button>` : ""}` +
-      `<button class="btn" data-nav="settings" data-tauri-drag-region="false">SETTINGS</button></div></div>`,
+      `<div class="vemp"><div class="t-pet">${character(sprite, 64, offline ? "error" : "thinking", "", false)}</div>` +
+      `<div class="t1">${offline ? "Can't reach the server" : "Connecting"}</div>` +
+      `${offline && snap.error ? `<div class="t2">${esc(snap.error)}</div>` : ""}` +
+      `<div class="gh">${offline ? `<button type="button" class="adv" data-act="retry" data-tauri-drag-region="false">Retry</button>` : ""}` +
+      `<button type="button" class="adv" data-nav="settings" data-tauri-drag-region="false">Settings</button>` +
+      `<button type="button" class="adv" data-act="advanced" data-tauri-drag-region="false">Advanced…</button></div></div>`,
   };
 }
 
+export function advancedHtml(servers: string, status: string, error: string, launch: boolean): string {
+  return (
+    `<div class="dlg" role="dialog" aria-label="Advanced"><div class="dt"><b>ADVANCED</b></div><div class="db">` +
+    `<label for="servers">Server URL</label>` +
+    `<textarea id="servers" spellcheck="false" rows="3">${esc(servers)}</textarea>` +
+    `${status ? `<div class="ok">${esc(status)}</div>` : ""}` +
+    `${error ? `<div class="settings err">${esc(error)}</div>` : ""}` +
+    `<div class="note">Only change this if your Grokagatchi server runs somewhere else. Never shown on the device.</div>` +
+    `<button type="button" class="login" data-act="login" aria-pressed="${launch ? "true" : "false"}">Launch at login</button>` +
+    `<div class="bt"><button type="button" data-adv="reset">Reset</button><button type="button" data-adv="test">Test</button>` +
+    `<button type="button" class="p" data-act="save">Save</button>` +
+    `<button type="button" data-act="quit">QUIT GROKAGATCHI</button></div></div></div>`
+  );
+}

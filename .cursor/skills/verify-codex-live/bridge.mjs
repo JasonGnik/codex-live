@@ -36,8 +36,8 @@ let retries = 0;
 // Stand-in for app/src-tauri/src/window.rs. Same fields, same default: expanded, unplaced, login on.
 const SHELL_W = 400;
 const SHELL_H = 500;
-const SCREEN_W = 260;
-const SCREEN_H = 248;
+const SCREEN_W = 316;
+const SCREEN_H = 300;
 let placement = "expanded";
 /** @type {number | null} */
 let originX = null;
@@ -46,15 +46,15 @@ let originY = null;
 let launchAtLogin = true;
 let shellScale = 1;
 let screen = false;
-let screenScale = 2;
+let screenScale = 1.75;
 let drags = 0;
 /** @type {{ width: number, height: number }[]} */
 let fits = [];
 
 function clampScale(value, isScreen) {
-  const min = isScreen ? 1.25 : 0.8;
-  const max = isScreen ? 3 : 1.75;
-  if (!Number.isFinite(value)) return isScreen ? 2 : 1;
+  const min = 1;
+  const max = 2;
+  if (!Number.isFinite(value)) return isScreen ? 1.75 : 1;
   return Math.min(max, Math.max(min, Math.round(value * 100) / 100));
 }
 
@@ -62,8 +62,8 @@ function windowSnapshot() {
   let width = SHELL_W;
   let height = SHELL_H;
   if (placement === "collapsed") {
-    width = 72;
-    height = 92;
+    width = 84;
+    height = 100;
   } else if (screen) {
     const next = clampScale(screenScale, true);
     width = Math.round(SCREEN_W * next);
@@ -402,6 +402,7 @@ createServer((req, res) => {
         drags += 1;
         return send(res, 200, { result: null });
       }
+      if (cmd === "open_advanced") return send(res, 200, { result: { inline: true } });
       if (cmd === "fit_window") {
         const width = Number(args.width);
         const height = Number(args.height);

@@ -65,6 +65,7 @@ node .cursor/skills/verify-codex-live/verify.mjs drive servers
 node .cursor/skills/verify-codex-live/verify.mjs drive builds
 node .cursor/skills/verify-codex-live/verify.mjs drive active
 node .cursor/skills/verify-codex-live/verify.mjs drive widget
+node .cursor/skills/verify-codex-live/verify.mjs drive device
 ```
 
 Each feature file says which launch makes every one of its ids PASS. The script prints `PASS`, `SKIP`, or `FAIL` and the observed text. Exit 0 means every applicable check passed. Exit 1 means a check failed. Exit 2 means the current instance matches none of that feature's checks.

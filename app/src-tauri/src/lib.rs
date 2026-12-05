@@ -148,8 +148,34 @@ fn set_scale(app: AppHandle, state: State<AppState>, scale: f64) -> Result<Windo
     Ok(snapshot)
 }
 
+/// The only window that shows the server URL. The device LCD never does.
 #[tauri::command]
-fn set_screen(app: AppHandle, state: State<AppState>, enabled: bool) -> Result<WindowSnapshot, String> {
+fn open_advanced(app: AppHandle) -> Result<serde_json::Value, String> {
+    if let Some(window) = app.get_webview_window("advanced") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(serde_json::json!({ "inline": false }));
+    }
+    let url = tauri::WebviewUrl::App("index.html?panel=advanced".into());
+    tauri::WebviewWindowBuilder::new(&app, "advanced", url)
+        .title("Grokagatchi Advanced")
+        .inner_size(360.0, 320.0)
+        .min_inner_size(320.0, 280.0)
+        .resizable(true)
+        .decorations(true)
+        .always_on_top(true)
+        .build()
+        .map_err(|err| err.to_string())?;
+    Ok(serde_json::json!({ "inline": false }))
+}
+
+#[tauri::command]
+fn set_screen(
+    app: AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<WindowSnapshot, String> {
     let snapshot = {
         let mut chrome = state.chrome.lock().unwrap();
         chrome.screen = enabled;
@@ -261,7 +287,8 @@ pub fn run() {
             drag_window,
             fit_window,
             set_scale,
-            set_screen
+            set_screen,
+            open_advanced
         ])
         .setup(|app| {
             let config = config::load(app.handle());

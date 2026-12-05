@@ -81,15 +81,15 @@ pub enum Placement {
 impl Placement {
     pub fn frame(self) -> Frame {
         match self {
-            // The Tamagotchi shell is 400×500. The charm is 72×92. CSS uses the same
-            // numbers, and `window_state` reports them, so the window and the drawing match.
+            // The Tamagotchi shell is 400×500. The charm window is 84×100.
+            // CSS uses the same numbers, and `window_state` reports them.
             Placement::Expanded => Frame {
                 width: 400,
                 height: 500,
             },
             Placement::Collapsed => Frame {
-                width: 72,
-                height: 92,
+                width: 84,
+                height: 100,
             },
         }
     }
@@ -121,26 +121,28 @@ pub struct WindowChrome {
     /// The LCD fills the window, with no shell around it.
     #[serde(default)]
     pub screen: bool,
-    /// Uniform scale of the screen-only LCD. 2 is 520×496.
+    /// Uniform scale of the screen-only window. 1.75 is the first open.
+    /// The webview then reflows and `fit_window` matches the page height.
     #[serde(default = "screen_scale_default")]
     pub screen_scale: f64,
 }
 
 pub const SHELL_W: f64 = 400.0;
 pub const SHELL_H: f64 = 500.0;
-pub const SCREEN_W: f64 = 260.0;
-pub const SCREEN_H: f64 = 248.0;
-pub const SHELL_SCALE_MIN: f64 = 0.8;
-pub const SHELL_SCALE_MAX: f64 = 1.75;
-pub const SCREEN_SCALE_MIN: f64 = 1.25;
-pub const SCREEN_SCALE_MAX: f64 = 3.0;
+/// Screen-only frame before the page reflows: 300px LCD plus the 8px padding.
+pub const SCREEN_W: f64 = 316.0;
+pub const SCREEN_H: f64 = 300.0;
+pub const SHELL_SCALE_MIN: f64 = 1.0;
+pub const SHELL_SCALE_MAX: f64 = 2.0;
+pub const SCREEN_SCALE_MIN: f64 = 1.0;
+pub const SCREEN_SCALE_MAX: f64 = 2.0;
 
 fn shell_scale_default() -> f64 {
     1.0
 }
 
 fn screen_scale_default() -> f64 {
-    2.0
+    1.75
 }
 
 pub fn clamp_scale(scale: f64, screen: bool) -> f64 {
@@ -150,7 +152,11 @@ pub fn clamp_scale(scale: f64, screen: bool) -> f64 {
         (SHELL_SCALE_MIN, SHELL_SCALE_MAX)
     };
     if !scale.is_finite() {
-        return if screen { screen_scale_default() } else { shell_scale_default() };
+        return if screen {
+            screen_scale_default()
+        } else {
+            shell_scale_default()
+        };
     }
     ((scale * 100.0).round() / 100.0).clamp(min, max)
 }
@@ -324,8 +330,8 @@ mod tests {
         assert_eq!(
             Placement::Collapsed.frame(),
             Frame {
-                width: 72,
-                height: 92
+                width: 84,
+                height: 100
             }
         );
         let snap = WindowChrome::default().snapshot();
@@ -358,10 +364,10 @@ mod tests {
         save_path(&path, &chrome).unwrap();
         let loaded = load_path(&path);
         assert_eq!(loaded, chrome);
-        assert_eq!(loaded.snapshot().width, 72);
+        assert_eq!(loaded.snapshot().width, 84);
         assert_eq!(loaded.scale, 1.0);
         assert!(!loaded.screen);
-        assert_eq!(loaded.screen_scale, 2.0);
+        assert_eq!(loaded.screen_scale, 1.75);
 
         chrome.placement = Placement::Expanded;
         chrome.scale = 1.5;
@@ -369,8 +375,8 @@ mod tests {
         chrome.screen_scale = 2.0;
         save_path(&path, &chrome).unwrap();
         let scaled = load_path(&path);
-        assert_eq!(scaled.snapshot().width, 520);
-        assert_eq!(scaled.snapshot().height, 496);
+        assert_eq!(scaled.snapshot().width, 632);
+        assert_eq!(scaled.snapshot().height, 600);
         assert_eq!(
             WindowChrome {
                 screen: false,

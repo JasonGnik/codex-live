@@ -7,7 +7,7 @@ The playground is the popup's first screen: one cell per bot, a pixel character 
 - `playground-states` shows working, thinking, and idle leads. Done and error leads stay off this screen.
 - `playground-sprites` draws working, thinking, idle, and done (a finished sub-agent) as 12×12 sprites.
 - `playground-subs` puts sub-agent nicknames, and a token count, under the minis.
-- `playground-limit` shows the weekly percent, an America/Chicago reset time, and a countdown.
+- `playground-limit` shows the weekly percent left and six pellets, and keeps the server host off the LCD.
 - `playground-live` changes the footer when the next `/events` summary arrives, and the badge stays LIVE.
 
 ## How to get to it (user POV)

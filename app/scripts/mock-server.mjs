@@ -18,6 +18,7 @@ const { values: opt } = parseArgs({
 
 const clients = new Set();
 let summary = opt.laptop ? laptop() : opt.demo ? demo(0) : JSON.parse(readFileSync(opt.file, "utf8"));
+let hold = false;
 
 function push() {
   for (const client of clients) {
@@ -28,7 +29,11 @@ function push() {
 
 if (opt.demo) {
   let step = 0;
-  setInterval(() => ((summary = demo(++step)), push()), 3000);
+  setInterval(() => {
+    if (hold) return;
+    summary = demo(++step);
+    push();
+  }, 3000);
 } else {
   watchFile(opt.file, { interval: 500 }, () => {
     summary = JSON.parse(readFileSync(opt.file, "utf8"));
@@ -49,6 +54,26 @@ createServer((req, res) => {
   if (path === "/summary") {
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(body());
+  }
+  if (path === "/cast" && req.method === "POST") {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      const count = Number(JSON.parse(Buffer.concat(chunks).toString() || "{}").count);
+      hold = true;
+      summary = castSummary(count);
+      push();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, agents: summary.agents.length }));
+    });
+    return;
+  }
+  if (path === "/cast" && req.method === "DELETE") {
+    hold = false;
+    if (opt.demo) summary = demo(0);
+    push();
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ ok: true }));
   }
   if (path === "/events") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -212,6 +237,36 @@ function demo(step) {
     bots: botsList, processes: [], agents,
     sources: [{ provider: "codex", ok: true, process_scan: true, error: null }],
   };
+}
+
+/** A frozen cast for layout checks. `count` is how many bots stay awake. */
+function castSummary(count) {
+  const base = demo(0);
+  const tops = base.agents.filter((agent) => !agent.parent_id);
+  const seeds = ["Career Agent", "Dyson Swarm", "Redwood RAG", "SMB Outreach"];
+  const dyson = tops.find((agent) => agent.bot === "Dyson Swarm");
+  for (let i = seeds.length; i < count; i++) {
+    const clone = structuredClone(dyson);
+    clone.id = `cast-${i}`;
+    clone.bot = `Cast ${i + 1}`;
+    clone.children = [];
+    clone.attention = "none";
+    clone.state = "working";
+    clone.status = "working";
+    clone.plain_activity = "Writing";
+    clone.started_at = new Date(Date.now() - (i + 1) * 60_000).toISOString();
+    base.agents.push(clone);
+  }
+  const awake = new Set(seeds.slice(0, count));
+  for (let i = seeds.length; i < count; i++) awake.add(`Cast ${i + 1}`);
+  for (const agent of base.agents) {
+    if (agent.parent_id || awake.has(agent.bot)) continue;
+    agent.state = "idle";
+    agent.status = "idle";
+    agent.attention = "none";
+    agent.plain_activity = "";
+  }
+  return base;
 }
 
 /** A second machine: one Claude session and no usage-limit window. */

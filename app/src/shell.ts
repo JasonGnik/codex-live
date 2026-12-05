@@ -1,5 +1,7 @@
 // Three shells around one LCD. A shell is an id, an SVG body, and color tokens.
-// Lemon Pop is the default. The window is the shell's shape: 400×500, charm 72×92.
+// Lemon Pop is the default. The window is the shell's shape: 400×500.
+// The charm window is 84×100 so the count and the alert sit inside it.
+// The charm drawing itself stays 72×92.
 import { character, visualOf } from "./states";
 import { characterKey, spriteByKey, spriteFor, type Sprite } from "./sprites";
 import { isAwake, type FeedSnapshot } from "./model";
@@ -23,9 +25,11 @@ export interface LocalSettings {
 export const DEFAULT_SHELL_ID = "lemon-pop";
 export const SHELL_W = 400;
 export const SHELL_H = 500;
-export const CHARM_W = 72;
-export const CHARM_H = 92;
-export const LCD = { x: 70, y: 148, width: 260, height: 248 };
+export const CHARM_W = 84;
+export const CHARM_H = 100;
+export const CHARM_ART_W = 72;
+export const CHARM_ART_H = 92;
+export const LCD = { x: 70, y: 148, width: 260, height: 266 };
 
 const EGG =
   "M200,40 C338,40 392,200 392,318 C392,430 306,494 200,494 C94,494 8,430 8,318 C8,200 62,40 200,40 Z";
@@ -169,18 +173,19 @@ function shellSvg(skin: Skin): string {
   const fy = LCD.y - 18;
   const fw = LCD.width + 36;
   const fh = LCD.height + 36;
-  const buttons: [string, string, number, number][] = [
-    ["A", "NEXT", 132, 438],
-    ["B", "OPEN", 200, 450],
-    ["C", "PAGE", 268, 438],
+  // Centers. The letter is printed on the cap. The footer says what the button does.
+  const buttons: [string, number, number][] = [
+    ["A", 132, 452],
+    ["B", 200, 466],
+    ["C", 268, 452],
   ];
   const btns = buttons
     .map(
-      ([key, lab, x, y]) =>
+      ([key, x, y]) =>
         `<g class="btn"><circle cx="${x}" cy="${y + 2.5}" r="17" fill="rgba(0,0,0,.28)"/>` +
         `<circle cx="${x}" cy="${y}" r="17" fill="url(#bt${id})" stroke="${skin.btnRim}" stroke-width="1.5"/>` +
-        `<ellipse cx="${x - 5}" cy="${y - 7}" rx="6" ry="3.2" fill="#fff" fill-opacity=".55"/></g>` +
-        `<text x="${x}" y="${y + 33}" text-anchor="middle" class="blab" fill="${skin.ink}">${key} ${lab}</text>`,
+        `<ellipse cx="${x - 5}" cy="${y - 7}" rx="6" ry="3.2" fill="#fff" fill-opacity=".55"/>` +
+        `<text x="${x}" y="${y + 4}" text-anchor="middle" class="bkey" fill="#17171c">${key}</text></g>`,
     )
     .join("");
   return (
@@ -231,6 +236,8 @@ function paintTokens(skin: Skin) {
   root.style.setProperty("--shell-bezel", skin.bezel);
   root.style.setProperty("--shell-button", skin.btn);
   root.style.setProperty("--shell-button-ink", skin.ink);
+  root.style.setProperty("--kc", skin.btn);
+  root.style.setProperty("--frame", skin.id === "smoke" ? "#ff2bd6" : skin.id === "bubble" ? "#ffe14a" : "#ff2e88");
   root.style.setProperty("--lcd-x", `${LCD.x}px`);
   root.style.setProperty("--lcd-y", `${LCD.y}px`);
   root.style.setProperty("--lcd-w", `${LCD.width}px`);
@@ -240,9 +247,9 @@ function paintTokens(skin: Skin) {
 }
 
 const HITS = [
-  { act: "next", label: "Button A: Next bot or item", x: 115, y: 421 },
-  { act: "open", label: "Button B: Open, peek or change", x: 183, y: 433 },
-  { act: "page", label: "Button C: Next page: Main, Sleeping, Settings", x: 251, y: 421 },
+  { act: "next", label: "Button A", x: 115, y: 435 },
+  { act: "open", label: "Button B", x: 183, y: 449 },
+  { act: "page", label: "Button C", x: 251, y: 435 },
   { act: "collapse", label: "Minimize to charm", x: 300, y: 108, small: true },
   { act: "collapse", label: "Minimize to charm", x: 187, y: 7, small: true },
 ];
@@ -257,10 +264,11 @@ export function installShell(device: HTMLElement, id: string = DEFAULT_SHELL_ID)
   if (!host) {
     device.insertAdjacentHTML(
       "beforeend",
-      `<div id="shell" class="shell" data-tauri-drag-region="deep" data-pages="main nap settings">
+      `<div id="shell" class="shell" data-tauri-drag-region="deep" data-pages="main sleeping friends settings">
         <svg class="egg" viewBox="0 0 400 500" aria-hidden="true"></svg>
         <div class="lcd" data-region="lcd" data-tauri-drag-region="false"><main id="app" class="screen"></main><i class="scan"></i></div>
         <div class="slot"></div>
+        <div class="sohint">double-click to return</div>
       </div>`,
     );
     host = device.querySelector<HTMLElement>("#shell");
@@ -272,20 +280,18 @@ export function installShell(device: HTMLElement, id: string = DEFAULT_SHELL_ID)
         <svg class="charm-egg" viewBox="0 0 72 92" aria-hidden="true"></svg>
         <span class="charm-face"></span>
         <span class="c-pel"></span>
-        <span class="charm-badge" data-badge>0</span>
+        <span class="charm-badge c-n" data-badge>0</span>
         <span class="charm-ask"></span>
       </button>`,
     );
   }
   if (!host) return;
-  host.dataset.pages = "main nap settings";
+  host.dataset.pages = "main sleeping friends settings";
   host.dataset.shell = skin.id;
   if (!device.querySelector(".grip")) {
     device.insertAdjacentHTML(
       "beforeend",
-      ["nw", "ne", "sw", "se"]
-        .map((corner) => `<button type="button" class="grip ${corner}" data-corner="${corner}" aria-label="Resize"></button>`)
-        .join(""),
+      `<button type="button" class="grip se" data-corner="se" aria-label="Resize"></button><div class="sztip" hidden></div>`,
     );
   }
   const svg = host.querySelector(".egg");
@@ -305,14 +311,15 @@ export interface CharmFace {
   sprite: Sprite;
   state: AgentState | "worried";
   count: number;
-  napping: number;
+  sleeping: number;
   left: number | null;
-  needsYou: boolean;
+  needsYou: number;
+  errors: number;
 }
 
 export function busiest(snap: FeedSnapshot | undefined, characters: Record<string, string>, now = Date.now()): CharmFace {
   const summary = snap?.summary;
-  const empty: CharmFace = { sprite: spriteFor("Grokagatchi"), state: "idle", count: 0, napping: 0, left: null, needsYou: false };
+  const empty: CharmFace = { sprite: spriteFor("Grokagatchi"), state: "idle", count: 0, sleeping: 0, left: null, needsYou: 0, errors: 0 };
   if (!summary) return empty;
   const tops = summary.agents.filter((agent) => !agent.parent_id);
   const awake = tops.filter((agent) => isAwake(agent));
@@ -325,9 +332,10 @@ export function busiest(snap: FeedSnapshot | undefined, characters: Record<strin
     sprite: base,
     state: face ? visualOf(face, now) : "idle",
     count: awake.length,
-    napping: tops.length - awake.length,
+    sleeping: tops.length - awake.length,
     left: used == null ? null : Math.round(100 - used),
-    needsYou: tops.some((agent) => agent.attention === "needs_you"),
+    needsYou: tops.filter((agent) => agent.attention === "needs_you").length,
+    errors: tops.filter((agent) => agent.state === "error" || agent.attention === "error").length,
   };
 }
 
@@ -347,8 +355,11 @@ export function paintCharm(snap: FeedSnapshot | undefined, characters: Record<st
   const pip = Array.from({ length: 8 }, (_, i) => `<i class="${i < lit ? "on" : ""}"></i>`).join("");
   if (pips.innerHTML !== pip) pips.innerHTML = pip;
   ask.innerHTML = busy.needsYou
-    ? `<span class="alert ask sm" role="img" aria-label="Needs you" style="--ac:#ff2e88"></span>`
-    : "";
+    ? `<span class="c-mark ask" role="img" aria-label="Needs you">?</span>`
+    : busy.errors
+      ? `<span class="c-mark err" role="img" aria-label="Error">!</span>`
+      : "";
   const left = busy.left == null ? "" : `${busy.left}% left`;
-  charm.title = [`${busy.count} working`, `${busy.napping} napping`, left].filter(Boolean).join(" · ");
+  const needs = busy.needsYou ? `${busy.needsYou} needs you` : "";
+  charm.title = [`${busy.count} working`, needs, left].filter(Boolean).join(" · ");
 }

@@ -50,11 +50,13 @@ export function childrenOf(s: Summary, id: string): Agent[] {
   return s.agents.filter((a) => a.parent_id === id).sort(byStart);
 }
 
-/** Awake on the main LCD: needs-you, working, thinking, or an error that is still live. */
+/**
+ * On Main: working, thinking, an error, or needs-you.
+ * Idle and finished runs sleep. An error or a needs-you bot never sleeps.
+ */
 export function isAwake(a: Agent): boolean {
-  if (a.attention === "needs_you") return true;
-  if (a.state === "working" || a.state === "thinking") return true;
-  if (a.state === "error" && a.liveness !== "inactive") return true;
+  if (a.attention === "needs_you" || a.attention === "error") return true;
+  if (a.state === "error" || a.state === "working" || a.state === "thinking") return true;
   return false;
 }
 
@@ -85,11 +87,22 @@ export function bots(s: Summary): BotView[] {
   );
 }
 
-/** Up to three awake bots, in playground order. Everyone else is asleep. Extra awake bots are not moved onto the nap list. */
-export function splitBots(s: Summary): { awake: BotView[]; asleep: BotView[] } {
+function awakeRank(agent: Agent): number {
+  if (agent.attention === "needs_you") return 0;
+  if (agent.state === "error" || agent.attention === "error") return 1;
+  return 2;
+}
+
+/** Every working bot, needs-you and errors first, then the longest-running. Everyone else sleeps. */
+export function splitBots(s: Summary, now = Date.now()): { awake: BotView[]; asleep: BotView[] } {
   const all = bots(s);
-  const awake = all.filter((bot) => isAwake(bot.lead)).slice(0, 3);
+  const awake = all.filter((bot) => isAwake(bot.lead));
   const asleep = all.filter((bot) => !isAwake(bot.lead));
+  const ran = (bot: BotView) => onTask(bot.lead.started_at, now) ?? -1;
+  awake.sort(
+    (a, b) => awakeRank(a.lead) - awakeRank(b.lead) || ran(b) - ran(a) || a.bot.localeCompare(b.bot),
+  );
+  asleep.sort((a, b) => b.lead.last_activity_ms - a.lead.last_activity_ms || a.bot.localeCompare(b.bot));
   return { awake, asleep };
 }
 

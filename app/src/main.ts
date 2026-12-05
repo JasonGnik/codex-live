@@ -6,12 +6,15 @@ import "./app.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { applyChrome, type WindowState } from "./chrome";
-import { device as fresh, reduce, type Device, type Input } from "./machine";
-import { duration, type Config, type FeedSnapshot } from "./model";
+import { device as fresh, holdOpen, openBot, reduce, turnSheet, type Device, type Input } from "./machine";
+import { duration, splitBots, type Config, type FeedSnapshot } from "./model";
 import { DEFAULT_SHELL_ID, installShell, paintCharm, type LocalSettings } from "./shell";
-import { alertKey, applyEdit, deviceView, idsFor, offlineView, type ScreenInput } from "./view";
+import { advancedHtml, alertKey, applyEdit, controlContext, deviceView, idsFor, offlineView, type ScreenInput } from "./view";
 
 const deviceEl = document.getElementById("device")!;
+if (new URLSearchParams(location.search).get("panel") === "advanced") {
+  document.body.dataset.panel = "advanced";
+}
 let appearance: LocalSettings = { shell: DEFAULT_SHELL_ID, characters: {}, notifications: true };
 installShell(deviceEl, appearance.shell);
 const root = document.getElementById("app")!;
@@ -26,7 +29,7 @@ let chrome: WindowState = {
   height: 500,
   scale: 1,
   screen: false,
-  screen_scale: 2,
+  screen_scale: 1.75,
 };
 let ui: Device = fresh();
 let settingsError = "";
@@ -78,21 +81,24 @@ function screen(): ScreenInput {
     settingsError,
     acked,
     now: Date.now(),
+    wide: chrome.placement === "expanded" && chrome.screen,
   };
 }
 
 function render() {
   syncPause();
   paintCharm(snap, appearance.characters);
+  paintAdvanced();
   if (!ticking() || !snap) return;
-  if (ui.page === "settings") patch("settings", deviceView(snap, screen()).sections);
-  else if (snap.status === "offline" || !snap.summary) patch("offline", offlineView(snap));
+  const offline = snap.status === "offline" || !snap.summary;
+  if (offline && ui.page !== "settings" && ui.page !== "friends") patch("v empty", offlineView(snap));
   else {
     const view = deviceView(snap, screen());
     patch(view.mode, view.sections);
   }
   tick();
   void announce();
+  if (document.body.dataset.surface === "screen") void fit();
 }
 
 function tick() {
@@ -127,24 +133,85 @@ async function announce() {
   }
 }
 
+let appearanceWrite: Promise<void> = Promise.resolve();
+
+function saveAppearance() {
+  const snapshot = appearance;
+  appearanceWrite = appearanceWrite
+    .catch(() => undefined)
+    .then(async () => {
+      if (appearance !== snapshot) return;
+      try {
+        const saved = await invoke<LocalSettings>("set_appearance", { settings: snapshot });
+        if (appearance === snapshot) appearance = { ...appearance, ...saved };
+      } catch (err) {
+        if (appearance === snapshot) {
+          settingsError = String(err);
+          render();
+        }
+      }
+    });
+  return appearanceWrite;
+}
+
 function press(input: Input) {
   ack();
-  const step = reduce(ui, input, idsFor(snap, ui, appearance));
+  const step = reduce(ui, input, controlContext(snap, screen()));
   ui = step.device;
-  if (step.edit) {
+  if (step.edit && ui.page === "settings") {
     appearance = applyEdit(appearance, snap, ui, step.edit);
     installShell(deviceEl, appearance.shell);
-    void invoke<LocalSettings>("set_appearance", { settings: appearance })
-      .then((saved) => {
-        appearance = { ...appearance, ...saved };
-      })
-      .catch((err) => {
-        settingsError = String(err);
-        render();
-      });
+    void saveAppearance();
   }
-  settingsError = input === "page" || input === "home" ? "" : settingsError;
+  if (step.github) settingsError = "GitHub isn't connected from here yet. Friends stays locked.";
+  if (step.advanced) void openAdvanced();
+  if (input === "page" || input === "home") settingsError = "";
   render();
+}
+
+function advancedStatus(): string {
+  if (!snap) return "";
+  if (snap.status === "live") {
+    const ms = snap.summary?.updated_at_ms;
+    if (!ms) return "✓ Connected";
+    const mins = Math.max(0, Math.round((Date.now() - ms) / 60000));
+    const ago = mins < 1 ? "just now" : mins === 1 ? "1 min ago" : `${mins} min ago`;
+    return `✓ Connected · last update ${ago}`;
+  }
+  if (snap.status === "offline") return "Not connected";
+  return "Connecting";
+}
+
+function paintAdvanced() {
+  const host = document.getElementById("advanced");
+  if (!host || host.hidden) return;
+  const field = host.querySelector("textarea");
+  if (field && document.activeElement === field) return;
+  const typed = settingsError && field ? field.value : config.servers.join("\n");
+  const problem = snap?.status === "offline" && !settingsError ? snap.error ?? "" : settingsError;
+  host.innerHTML = advancedHtml(typed, advancedStatus(), problem, chrome.launch_at_login);
+}
+
+async function openAdvanced() {
+  if (document.body.dataset.panel === "advanced") return;
+  try {
+    const result = await invoke<{ inline?: boolean }>("open_advanced");
+    if (!result?.inline) return;
+  } catch {
+    // The bridge and a build without the command show the panel beside the device.
+  }
+  showInlineAdvanced();
+}
+
+function showInlineAdvanced() {
+  let host = document.getElementById("advanced");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "advanced";
+    document.body.appendChild(host);
+  }
+  host.hidden = false;
+  host.innerHTML = advancedHtml(config.servers.join("\n"), advancedStatus(), snap?.status === "offline" ? snap.error ?? "" : "", chrome.launch_at_login);
 }
 
 function goSettings() {
@@ -172,6 +239,7 @@ document.addEventListener("click", async (event) => {
   if (act === "next") return press("next");
   if (act === "open") return press("open");
   if (act === "page") return press("page");
+  if (act === "advanced") return openAdvanced();
   if (act === "login") {
     const enabled = target.closest<HTMLElement>("[data-act=login]")?.getAttribute("aria-pressed") !== "true";
     try {
@@ -187,12 +255,8 @@ document.addEventListener("click", async (event) => {
   if (act === "notify") {
     appearance = { ...appearance, notifications: appearance.notifications === false };
     installShell(deviceEl, appearance.shell);
-    try {
-      appearance = { ...appearance, ...(await invoke<LocalSettings>("set_appearance", { settings: appearance })) };
-      settingsError = "";
-    } catch (err) {
-      settingsError = String(err);
-    }
+    settingsError = "";
+    void saveAppearance();
     render();
     return;
   }
@@ -212,12 +276,8 @@ document.addEventListener("click", async (event) => {
     appearance = { ...appearance, shell: shellPick };
     installShell(deviceEl, appearance.shell);
     ui = { ...ui, page: "settings", index: 0, drill: null };
-    try {
-      appearance = { ...appearance, ...(await invoke<LocalSettings>("set_appearance", { settings: appearance })) };
-      settingsError = "";
-    } catch (err) {
-      settingsError = String(err);
-    }
+    settingsError = "";
+    void saveAppearance();
     render();
     return;
   }
@@ -233,12 +293,41 @@ document.addEventListener("click", async (event) => {
     }
     return;
   }
+  const go = target.closest<HTMLElement>("[data-go]")?.dataset.go;
+  if (go) {
+    const ids = idsFor(snap, { page: "settings", index: 0, drill: null }, appearance);
+    ui = { page: "settings", index: Math.max(0, ids.indexOf(go)), drill: null };
+    press("open");
+    return;
+  }
+  const sheet = target.closest<HTMLElement>("[data-sheet]")?.dataset.sheet;
+  if (sheet && snap?.summary) {
+    ui = turnSheet(ui, Number(sheet) < 0 ? -1 : 1, splitBots(snap.summary, Date.now()).awake.length);
+    render();
+    return;
+  }
+  const adv = target.closest<HTMLElement>("[data-adv]")?.dataset.adv;
+  if (adv === "reset") {
+    const field = document.getElementById("servers") as HTMLTextAreaElement | null;
+    if (field) field.value = config.servers.join("\n");
+    return;
+  }
+  if (adv === "test") {
+    await invoke("retry_now");
+    try {
+      snap = await invoke<FeedSnapshot>("feed_snapshot");
+    } catch {
+      // The panel keeps the last status.
+    }
+    paintAdvanced();
+    return;
+  }
   if (act) return;
   const id = target.closest<HTMLElement>("[data-id]")?.dataset.id;
   if (id && ui.page !== "settings" && snap?.summary) {
-    const ids = idsFor(snap, ui, appearance);
-    const index = ids.indexOf(id);
-    ui = { ...ui, drill: id, index: index >= 0 ? index : ui.index };
+    const ids = idsFor(snap, ui.drill ? { ...ui, drill: null } : ui, appearance);
+    const index = Math.max(0, ids.indexOf(id));
+    ui = openBot(ui, id, index);
     render();
   }
 });
@@ -251,16 +340,29 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (typing && event.key !== "Tab") return;
-  if (event.key === "ArrowRight") {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key === "ArrowRight" || event.key === "a" || event.key === "A") {
     event.preventDefault();
     press("next");
   } else if (event.key === "ArrowLeft") {
     event.preventDefault();
-    press("prev");
-  } else if (event.key === "Enter") {
+    const step = holdOpen(ui);
+    if (step.edit) {
+      appearance = applyEdit(appearance, snap, ui, step.edit);
+      installShell(deviceEl, appearance.shell);
+      void saveAppearance();
+      render();
+      return;
+    }
+    const ctx = controlContext(snap, screen());
+    if (!ui.drill && ctx.ids.length >= 2 && !ctx.paged) {
+      ui = { ...ui, index: (ui.index - 1 + ctx.ids.length) % ctx.ids.length };
+      render();
+    }
+  } else if (event.key === "Enter" || event.key === "b" || event.key === "B") {
     event.preventDefault();
     press("open");
-  } else if (event.key === "Tab" || event.key === "l" || event.key === "L") {
+  } else if (event.key === "Tab" || event.key === "l" || event.key === "L" || event.key === "c" || event.key === "C") {
     event.preventDefault();
     press("page");
   }
@@ -276,7 +378,14 @@ document.addEventListener("pointerdown", (event) => {
   holdTimer = window.setTimeout(() => {
     held = true;
     if (act === "page") press("home");
-    else press("prev");
+    else {
+      const step = holdOpen(ui);
+      if (!step.edit) return;
+      appearance = applyEdit(appearance, snap, ui, step.edit);
+      installShell(deviceEl, appearance.shell);
+      void saveAppearance();
+      render();
+    }
   }, 600);
 });
 document.addEventListener("pointerup", () => window.clearTimeout(holdTimer));
@@ -319,11 +428,9 @@ document.addEventListener(
   true,
 );
 
-function clampScale(scale: number, screen: boolean) {
-  const min = screen ? 1.25 : 0.8;
-  const max = screen ? 3 : 1.75;
-  if (!Number.isFinite(scale)) return screen ? 2 : 1;
-  return Math.min(max, Math.max(min, Math.round(scale * 100) / 100));
+function clampScale(scale: number, screenMode: boolean) {
+  if (!Number.isFinite(scale)) return screenMode ? 1.75 : 1;
+  return Math.min(2, Math.max(1, Math.round(scale * 100) / 100));
 }
 
 let grip: { x: number; y: number; start: number; baseW: number; baseH: number; corner: string; screen: boolean; next: number } | null = null;
@@ -339,12 +446,17 @@ document.addEventListener("pointerdown", (event) => {
     x: event.clientX,
     y: event.clientY,
     start,
-    baseW: screen ? 260 : 400,
-    baseH: screen ? 248 : 500,
-    corner: handle.dataset.corner ?? "se",
+    baseW: screen ? 316 : 400,
+    baseH: screen ? 300 : 500,
+    corner: "se",
     screen,
     next: start,
   };
+  const tip = document.querySelector<HTMLElement>(".sztip");
+  if (tip) {
+    tip.hidden = false;
+    tip.textContent = `${Math.round(start * 100)}% · drag corner`;
+  }
 });
 
 document.addEventListener("pointermove", (event) => {
@@ -357,12 +469,16 @@ document.addEventListener("pointermove", (event) => {
   const sy = (grip.baseH * grip.start + growY) / grip.baseH;
   grip.next = clampScale(Math.abs(growX) >= Math.abs(growY) ? sx : sy, grip.screen);
   document.documentElement.style.setProperty("--ui-scale", String(grip.next));
+  const tip = document.querySelector<HTMLElement>(".sztip");
+  if (tip) tip.textContent = `${Math.round(grip.next * 100)}% · drag corner`;
 });
 
 document.addEventListener("pointerup", () => {
   if (!grip) return;
   const next = grip.next;
   grip = null;
+  const tip = document.querySelector<HTMLElement>(".sztip");
+  if (tip) tip.hidden = true;
   void invoke<WindowState>("set_scale", { scale: next }).then(async (state) => {
     chrome = state;
     applyChrome(chrome);
@@ -372,8 +488,9 @@ document.addEventListener("pointerup", () => {
 
 document.addEventListener("dblclick", (event) => {
   const target = event.target as HTMLElement;
-  if (!target.closest(".lcd")) return;
-  if (target.closest("button, a, input, textarea, select, .row, .cot, .cr, .tile, .grip")) return;
+  const onScreen = target.closest(".lcd") || (document.body.dataset.surface === "screen" && target.closest("#shell"));
+  if (!onScreen) return;
+  if (target.closest("button, a, input, textarea, select, .grip, .vtl, .vcot, .vcr, .vtile")) return;
   event.preventDefault();
   const enabled = document.body.dataset.surface !== "screen";
   void invoke<WindowState>("set_screen", { enabled }).then(async (state) => {
@@ -432,7 +549,32 @@ async function fit() {
   await invoke("fit_window", { width: box.width, height: box.height });
 }
 
+async function startAdvanced() {
+  document.title = "Grokagatchi Advanced";
+  document.body.dataset.panel = "advanced";
+  try {
+    chrome = await invoke<WindowState>("window_state");
+  } catch {
+    // Defaults stay. The form still opens.
+  }
+  try {
+    config = await invoke<Config>("get_config");
+  } catch {
+    config = { servers: [] };
+  }
+  try {
+    snap = await invoke<FeedSnapshot>("feed_snapshot");
+  } catch {
+    snap = undefined;
+  }
+  showInlineAdvanced();
+}
+
 async function start() {
+  if (new URLSearchParams(location.search).get("panel") === "advanced") {
+    await startAdvanced();
+    return;
+  }
   document.title = "Grokagatchi";
   applyChrome(chrome);
   await listen<FeedSnapshot>("feed", (event) => {
