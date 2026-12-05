@@ -198,20 +198,23 @@ function shellSvg(skin: Skin): string {
   const fy = LCD.y - 18;
   const fw = LCD.width + 36;
   const fh = LCD.height + 36;
-  // Centers. The letter is printed on the cap. The footer says what the button does.
-  const buttons: [string, number, number][] = [
-    ["A", 132, 452],
-    ["B", 200, 466],
-    ["C", 268, 452],
+  // Centers. BACK and NEXT sit under the caps; HOME fits on the lower middle cap.
+  const buttons: { id: string; label: string; x: number; y: number; under: boolean }[] = [
+    { id: "back", label: "◂ BACK", x: 132, y: 452, under: true },
+    { id: "home", label: "HOME", x: 200, y: 466, under: false },
+    { id: "page", label: "NEXT ▸", x: 268, y: 452, under: true },
   ];
   const btns = buttons
-    .map(
-      ([key, x, y]) =>
-        `<g class="btn"><circle cx="${x}" cy="${y + 2.5}" r="17" fill="rgba(0,0,0,.28)"/>` +
+    .map(({ id: which, label, x, y, under }) => {
+      const cap =
+        `<g class="btn ${which}"><circle cx="${x}" cy="${y + 2.5}" r="17" fill="rgba(0,0,0,.28)"/>` +
         `<circle cx="${x}" cy="${y}" r="17" fill="url(#bt${id})" stroke="${skin.btnRim}" stroke-width="1.5"/>` +
-        `<ellipse cx="${x - 5}" cy="${y - 7}" rx="6" ry="3.2" fill="#fff" fill-opacity=".55"/>` +
-        `<text x="${x}" y="${y + 4}" text-anchor="middle" class="bkey" fill="#17171c" fill-opacity="0.72">${key}</text></g>`,
-    )
+        `<ellipse cx="${x - 5}" cy="${y - 7}" rx="6" ry="3.2" fill="#fff" fill-opacity=".55"/>`;
+      const text = under
+        ? `<text x="${x}" y="${y + 32}" text-anchor="middle" class="cap" fill="${skin.ink}">${label}</text>`
+        : `<text x="${x}" y="${y + 4}" text-anchor="middle" class="cap on" fill="#17171c">${label}</text>`;
+      return `${cap}${text}</g>`;
+    })
     .join("");
   return (
     `<defs><radialGradient id="sg${id}" cx="38%" cy="30%" r="80%">` +
@@ -272,9 +275,9 @@ function paintTokens(skin: Skin) {
 }
 
 const HITS = [
-  { act: "next", label: "Button A", x: 115, y: 435 },
-  { act: "open", label: "Button B", x: 183, y: 449 },
-  { act: "page", label: "Button C", x: 251, y: 435 },
+  { act: "back", label: "Back", x: 115, y: 435 },
+  { act: "home", label: "Home", x: 183, y: 449 },
+  { act: "page", label: "Next page", x: 251, y: 435 },
   { act: "collapse", label: "Minimize to charm", x: 300, y: 108, small: true },
   { act: "collapse", label: "Minimize to charm", x: 187, y: 7, small: true },
 ];
@@ -316,7 +319,7 @@ export function installShell(device: HTMLElement, id: string = DEFAULT_SHELL_ID)
   if (!device.querySelector(".grip")) {
     device.insertAdjacentHTML(
       "beforeend",
-      `<button type="button" class="grip se sogrip" data-corner="se" aria-label="Resize">${GRIP}</button><div class="sztip" hidden></div>`,
+      `<button type="button" class="grip se sogrip" data-corner="se" data-tauri-drag-region="false" aria-label="Resize">${GRIP}</button><div class="sztip" hidden></div>`,
     );
   }
   const svg = host.querySelector(".egg");

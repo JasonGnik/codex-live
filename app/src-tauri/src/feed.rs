@@ -6,12 +6,66 @@ use codex_live_types::merge::{host_label, merge_summaries};
 use codex_live_types::{Summary, SummaryDelta, SCHEMA_VERSION};
 use futures_util::StreamExt;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{watch, Notify};
 
 pub const EVENT: &str = "feed";
+
+/// How long a dropped link keeps the last summary on screen before the offline page.
+pub const QUIET_MS: i64 = 30_000;
+
+/// First wait after a drop, then 2s, 5s, 10s, and 15s from then on.
+pub fn next_backoff(current: Duration) -> Duration {
+    match current.as_secs() {
+        0 | 1 => Duration::from_secs(2),
+        2 => Duration::from_secs(5),
+        5 => Duration::from_secs(10),
+        _ => Duration::from_secs(15),
+    }
+}
+
+/// A dropped link that still has a summary stays quiet until `QUIET_MS` has passed.
+pub fn in_quiet_window(down_since_ms: Option<i64>, now_ms: i64, has_summary: bool) -> bool {
+    match down_since_ms {
+        Some(since) if has_summary => now_ms.saturating_sub(since) < QUIET_MS,
+        _ => false,
+    }
+}
+
+/// Sleep pauses the monotonic clock and jumps the wall clock. That is the same
+/// moment `NSWorkspaceDidWakeNotification` fires, so a jump of more than two
+/// seconds is a wake and the link reconnects immediately.
+pub fn clock_jumped(monotonic: Duration, wall: Duration) -> bool {
+    wall > monotonic.saturating_add(Duration::from_secs(2))
+}
+
+/// Wakes every follower. `poke` sets a flag and notifies; a missed notify is
+/// still seen because waiters also poll the flag.
+pub struct WakeSignal {
+    flag: AtomicBool,
+    notify: Notify,
+}
+
+impl WakeSignal {
+    pub fn new() -> Self {
+        Self {
+            flag: AtomicBool::new(false),
+            notify: Notify::new(),
+        }
+    }
+
+    pub fn poke(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    fn take(&self) -> bool {
+        self.flag.swap(false, Ordering::SeqCst)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,8 +93,10 @@ pub struct FeedSnapshot {
     pub error: Option<String>,
     /// When the next reconnect attempt happens (epoch ms), while offline.
     pub retry_at_ms: Option<i64>,
-    /// Merged summary. Kept while a server is offline so the UI can say how stale it is.
+    /// Merged summary. Kept while a server is offline so the last screen can stay up.
     pub summary: Option<Summary>,
+    /// True while a drop is inside the quiet window. The grid stays, with a small tag.
+    pub reconnecting: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +106,8 @@ struct LinkState {
     error: Option<String>,
     retry_at_ms: Option<i64>,
     summary: Option<Summary>,
+    /// Wall-clock ms of the drop. `None` until a connection fails.
+    down_since_ms: Option<i64>,
 }
 
 impl LinkState {
@@ -60,6 +118,7 @@ impl LinkState {
             error: None,
             retry_at_ms: None,
             summary: None,
+            down_since_ms: None,
         }
     }
 }
@@ -71,6 +130,10 @@ pub fn initial(server: &str) -> FeedSnapshot {
 }
 
 fn snapshot_from(states: &[LinkState]) -> FeedSnapshot {
+    snapshot_at(states, now_ms())
+}
+
+fn snapshot_at(states: &[LinkState], now: i64) -> FeedSnapshot {
     let server = states.first().map(|s| s.url.clone()).unwrap_or_default();
     let links = states
         .iter()
@@ -81,13 +144,17 @@ fn snapshot_from(states: &[LinkState]) -> FeedSnapshot {
             error: s.error.clone(),
         })
         .collect();
+    let quiet = states.iter().any(|s| {
+        s.status != Status::Live && in_quiet_window(s.down_since_ms, now, s.summary.is_some())
+    });
     let status = if states.iter().any(|s| s.status == Status::Live) {
         Status::Live
-    } else if states.iter().any(|s| s.status == Status::Connecting) {
+    } else if quiet || states.iter().any(|s| s.status == Status::Connecting) {
         Status::Connecting
     } else {
         Status::Offline
     };
+    let reconnecting = quiet && status != Status::Live;
     let error = if status == Status::Live {
         None
     } else {
@@ -109,6 +176,7 @@ fn snapshot_from(states: &[LinkState]) -> FeedSnapshot {
         error,
         retry_at_ms,
         summary: merge_summaries(&parts, states.len() > 1),
+        reconnecting,
     }
 }
 
@@ -266,6 +334,7 @@ async fn stream(
                     error: None,
                     retry_at_ms: None,
                     summary: held.clone(),
+                    down_since_ms: None,
                 })
                 .await
                 .is_err()
@@ -277,49 +346,221 @@ async fn stream(
     (held.is_some(), "server closed the stream".into())
 }
 
+fn link_state(
+    url: &str,
+    status: Status,
+    error: Option<String>,
+    retry_at_ms: Option<i64>,
+    summary: Option<Summary>,
+    down_since_ms: Option<i64>,
+) -> LinkState {
+    LinkState {
+        url: url.into(),
+        status,
+        error,
+        retry_at_ms,
+        summary,
+        down_since_ms,
+    }
+}
+
 async fn follow(
     client: reqwest::Client,
     url: String,
     recent: bool,
     tx: tokio::sync::mpsc::Sender<LinkState>,
-    retry: Arc<Notify>,
+    wake: Arc<WakeSignal>,
 ) {
     let mut backoff = Duration::from_secs(1);
     let mut summary = None;
+    let mut down_since: Option<i64> = None;
+    let mut last_error: Option<String> = None;
     loop {
+        if wake.take() && summary.is_some() && down_since.is_none() {
+            down_since = Some(now_ms());
+        }
+        let now = now_ms();
+        let quiet = in_quiet_window(down_since, now, summary.is_some());
+        let failed = down_since.is_some() && !quiet;
+        let status = if failed {
+            Status::Offline
+        } else {
+            Status::Connecting
+        };
+        let error = if failed || quiet {
+            last_error.clone()
+        } else {
+            None
+        };
         if tx
-            .send(LinkState {
-                url: url.clone(),
-                status: Status::Connecting,
-                error: None,
-                retry_at_ms: None,
-                summary: summary.clone(),
-            })
+            .send(link_state(
+                &url,
+                status,
+                error,
+                None,
+                summary.clone(),
+                down_since,
+            ))
             .await
             .is_err()
         {
             return;
         }
-        let (got, error) = stream(&client, &url, recent, &tx, &mut summary).await;
+        let outcome = tokio::select! {
+            result = stream(&client, &url, recent, &tx, &mut summary) => Some(result),
+            _ = wait_for_wake(&wake) => None,
+        };
+        let Some((got, error)) = outcome else {
+            if summary.is_some() && down_since.is_none() {
+                down_since = Some(now_ms());
+            }
+            backoff = Duration::from_secs(1);
+            continue;
+        };
         if got {
             backoff = Duration::from_secs(1);
+            down_since = None;
         }
+        let now = now_ms();
+        if down_since.is_none() {
+            down_since = Some(now);
+        }
+        last_error = Some(error);
+        let retry_at = Some(now + backoff.as_millis() as i64);
         if tx
-            .send(LinkState {
-                url: url.clone(),
-                status: Status::Offline,
-                error: Some(error),
-                retry_at_ms: Some(now_ms() + backoff.as_millis() as i64),
-                summary: summary.clone(),
-            })
+            .send(link_state(
+                &url,
+                Status::Offline,
+                last_error.clone(),
+                retry_at,
+                summary.clone(),
+                down_since,
+            ))
             .await
             .is_err()
         {
+            return;
+        }
+        if !wait_backoff(
+            backoff,
+            down_since,
+            summary.clone(),
+            &tx,
+            &url,
+            last_error.clone(),
+            &wake,
+        )
+        .await
+        {
+            return;
+        }
+        if wake.take() {
+            backoff = Duration::from_secs(1);
+        } else {
+            backoff = next_backoff(backoff);
+        }
+    }
+}
+
+/// Sleeps `total`, republishing once the quiet window ends. Returns false if the
+/// channel closed. A wake (retry or a clock jump) leaves the flag set.
+async fn wait_backoff(
+    total: Duration,
+    down_since: Option<i64>,
+    summary: Option<Summary>,
+    tx: &tokio::sync::mpsc::Sender<LinkState>,
+    url: &str,
+    error: Option<String>,
+    wake: &WakeSignal,
+) -> bool {
+    let has_summary = summary.is_some();
+    let start = Instant::now();
+    let wall = SystemTime::now();
+    let deadline = start + total;
+    let mut told = !in_quiet_window(down_since, now_ms(), has_summary);
+    loop {
+        let now = now_ms();
+        if !told && !in_quiet_window(down_since, now, has_summary) {
+            let retry_at = Some(
+                now + deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as i64,
+            );
+            if tx
+                .send(link_state(
+                    url,
+                    Status::Offline,
+                    error.clone(),
+                    retry_at,
+                    summary.clone(),
+                    down_since,
+                ))
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            told = true;
+        }
+        if wake.take() {
+            wake.poke();
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return true;
+        }
+        let slice = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(250));
+        tokio::select! {
+            _ = wake.notify.notified() => {
+                wake.poke();
+                return true;
+            }
+            _ = tokio::time::sleep(slice) => {
+                let jumped = SystemTime::now().duration_since(wall).unwrap_or(Duration::ZERO);
+                if clock_jumped(start.elapsed(), jumped) {
+                    wake.poke();
+                    return true;
+                }
+            }
+        }
+    }
+}
+
+/// Resolves when something pokes the signal. Polls the flag so a notify that
+/// landed before this wait still counts.
+async fn wait_for_wake(wake: &WakeSignal) {
+    loop {
+        if wake.take() {
             return;
         }
         tokio::select! {
-            _ = tokio::time::sleep(backoff) => backoff = (backoff * 2).min(Duration::from_secs(30)),
-            _ = retry.notified() => backoff = Duration::from_secs(1),
+            _ = wake.notify.notified() => {
+                if wake.take() {
+                    return;
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+        }
+    }
+}
+
+/// Watches for a sleep/wake. The monotonic clock pauses while the wall clock jumps,
+/// which is what a Mac does on `NSWorkspace` didWake.
+async fn watch_clock(wake: Arc<WakeSignal>) {
+    let mut mark = Instant::now();
+    let mut wall = SystemTime::now();
+    loop {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let mono = mark.elapsed();
+        let jumped = SystemTime::now()
+            .duration_since(wall)
+            .unwrap_or(Duration::ZERO);
+        mark = Instant::now();
+        wall = SystemTime::now();
+        if clock_jumped(mono, jumped) {
+            wake.poke();
         }
     }
 }
@@ -330,9 +571,13 @@ pub async fn run(
     app: AppHandle,
     mut servers: watch::Receiver<Vec<String>>,
     mut recent: watch::Receiver<bool>,
-    retry: Arc<Notify>,
+    retry: Arc<WakeSignal>,
     shared: Shared,
 ) {
+    {
+        let wake = retry.clone();
+        tokio::spawn(async move { watch_clock(wake).await });
+    }
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         // The server sends a keepalive every 15 s; three missed means the link is dead.
@@ -444,5 +689,57 @@ mod tests {
         assert!(s.agents.iter().all(|a| a.id != removed));
         assert_eq!(s.weekly_limit_percent, Some(95.0));
         assert_eq!(s.updated_at, "later");
+    }
+
+    #[test]
+    fn backoff_steps_then_caps_at_15s() {
+        assert_eq!(next_backoff(Duration::from_secs(1)).as_secs(), 2);
+        assert_eq!(next_backoff(Duration::from_secs(2)).as_secs(), 5);
+        assert_eq!(next_backoff(Duration::from_secs(5)).as_secs(), 10);
+        assert_eq!(next_backoff(Duration::from_secs(10)).as_secs(), 15);
+        assert_eq!(next_backoff(Duration::from_secs(15)).as_secs(), 15);
+    }
+
+    #[test]
+    fn quiet_window_is_thirty_seconds_and_needs_a_summary() {
+        assert!(in_quiet_window(Some(1_000), 30_999, true));
+        assert!(!in_quiet_window(Some(1_000), 31_000, true));
+        assert!(!in_quiet_window(Some(1_000), 2_000, false));
+        assert!(!in_quiet_window(None, 2_000, true));
+    }
+
+    #[test]
+    fn clock_jump_is_a_wake() {
+        assert!(clock_jumped(
+            Duration::from_millis(250),
+            Duration::from_secs(8)
+        ));
+        assert!(!clock_jumped(
+            Duration::from_millis(250),
+            Duration::from_millis(400)
+        ));
+    }
+
+    #[test]
+    fn quiet_drop_keeps_the_grid_and_stores_the_raw_error() {
+        let summary: Summary = serde_json::from_str(LIVE).unwrap();
+        let raw = "error sending request for url (https://codex-live-box.tailnet/events?delta=true): client error (Connect): operation timed out";
+        let link = LinkState {
+            url: "https://codex-live-box.tailnet/".into(),
+            status: Status::Offline,
+            error: Some(raw.into()),
+            retry_at_ms: Some(5_000),
+            summary: Some(summary),
+            down_since_ms: Some(1_000),
+        };
+        let early = snapshot_at(std::slice::from_ref(&link), 1_000 + 29_000);
+        assert_eq!(early.status, Status::Connecting);
+        assert!(early.reconnecting);
+        assert!(early.summary.is_some());
+        assert_eq!(early.error.as_deref(), Some(raw));
+        let late = snapshot_at(&[link], 1_000 + QUIET_MS);
+        assert_eq!(late.status, Status::Offline);
+        assert!(!late.reconnecting);
+        assert_eq!(late.error.as_deref(), Some(raw));
     }
 }

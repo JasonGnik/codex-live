@@ -6,7 +6,7 @@ import "./app.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { applyChrome, type WindowState } from "./chrome";
-import { device as fresh, holdOpen, openBot, reduce, selectRow, turnLog, turnSheet, type Device, type Input } from "./machine";
+import { applyControl, canGoBack, controlFor, device as fresh, jumpPage, openBot, selectRow, stepScale, turnLog, turnSheet, type Control, type Device } from "./machine";
 import { duration, splitBots, type Config, type FeedSnapshot } from "./model";
 import { DEFAULT_SHELL_ID, installShell, paintCharm, type LocalSettings } from "./shell";
 import { advancedHtml, alertKey, applyEdit, controlContext, deviceView, idsFor, offlineView, type ScreenInput } from "./view";
@@ -33,6 +33,7 @@ let chrome: WindowState = {
 };
 let ui: Device = fresh();
 let settingsError = "";
+let testResult = "";
 let visible = !document.hidden;
 let charmDragged = false;
 const acked = new Set<string>();
@@ -82,20 +83,24 @@ function screen(): ScreenInput {
     acked,
     now: Date.now(),
     wide: chrome.placement === "expanded" && chrome.screen,
+    scale: chrome.placement === "expanded" && chrome.screen ? chrome.screen_scale : chrome.scale,
   };
 }
 
 function render() {
   syncPause();
+  if (snap?.status === "live") testResult = "";
   paintCharm(snap, appearance.characters);
   paintAdvanced();
   if (!ticking() || !snap) return;
+  noteConnection(snap);
   const offline = snap.status === "offline" || !snap.summary;
-  if (offline && ui.page !== "settings" && ui.page !== "friends") patch("v empty", offlineView(snap));
+  if (offline && ui.page !== "settings" && ui.page !== "friends") patch("v empty", offlineView(snap, stalled && snap.status !== "offline"));
   else {
     const view = deviceView(snap, screen());
     patch(view.mode, view.sections);
   }
+  syncButtons();
   fitHelperRows();
   tick();
   void announce();
@@ -166,19 +171,66 @@ function saveAppearance() {
   return appearanceWrite;
 }
 
-function press(input: Input) {
-  ack();
-  const step = reduce(ui, input, controlContext(snap, screen()));
+function runControl(control: Control) {
+  const step = applyControl(ui, control, controlContext(snap, screen()));
   ui = step.device;
-  if (step.edit && ui.page === "settings") {
+  if (step.edit && ui.page === "settings" && !ui.notice) {
     appearance = applyEdit(appearance, snap, ui, step.edit);
     installShell(deviceEl, appearance.shell);
     void saveAppearance();
   }
-  if (step.github) settingsError = "GitHub isn't connected from here yet. Friends stays locked.";
+  if (step.size != null) void resizeBy(step.size);
   if (step.advanced) void openAdvanced();
-  if (input === "page" || input === "home") settingsError = "";
+  if (control === "open") ack();
+  settingsError = "";
   render();
+}
+
+function syncButtons() {
+  const on = canGoBack(ui);
+  document.body.dataset.back = on ? "on" : "off";
+  const back = document.querySelector<HTMLButtonElement>(".hit[data-act=back]");
+  if (back) back.disabled = !on;
+}
+
+let connectingSince: number | null = null;
+let stalled = false;
+let stallTimer = 0;
+
+function noteConnection(next: FeedSnapshot) {
+  const connecting = next.status !== "offline" && !next.summary;
+  if (!connecting) {
+    connectingSince = null;
+    if (stalled) stalled = false;
+    window.clearTimeout(stallTimer);
+    return;
+  }
+  if (connectingSince != null) return;
+  connectingSince = Date.now();
+  window.clearTimeout(stallTimer);
+  stallTimer = window.setTimeout(() => {
+    stalled = true;
+    render();
+  }, 10_000);
+}
+
+async function resizeTo(scale: number) {
+  const screenMode = chrome.placement === "expanded" && chrome.screen;
+  const next = clampScale(scale, screenMode);
+  try {
+    chrome = await invoke<WindowState>("set_scale", { scale: next });
+  } catch {
+    chrome = screenMode ? { ...chrome, screen_scale: next } : { ...chrome, scale: next };
+  }
+  applyChrome(chrome);
+  render();
+  await fit();
+}
+
+async function resizeBy(dir: 1 | -1 | 0) {
+  const screenMode = chrome.placement === "expanded" && chrome.screen;
+  const current = screenMode ? chrome.screen_scale : chrome.scale;
+  await resizeTo(dir === 0 ? 1 : stepScale(current, dir));
 }
 
 function advancedStatus(): string {
@@ -194,14 +246,13 @@ function advancedStatus(): string {
   return "Connecting";
 }
 
-function paintAdvanced() {
+function paintAdvanced(force = false) {
   const host = document.getElementById("advanced");
   if (!host || host.hidden) return;
   const field = host.querySelector("textarea");
-  if (field && document.activeElement === field) return;
+  if (!force && field && document.activeElement === field) return;
   const typed = settingsError && field ? field.value : config.servers.join("\n");
-  const problem = snap?.status === "offline" && !settingsError ? snap.error ?? "" : settingsError;
-  host.innerHTML = advancedHtml(typed, advancedStatus(), problem, chrome.launch_at_login);
+  host.innerHTML = advancedHtml(typed, advancedStatus(), settingsError, chrome.launch_at_login, testResult);
 }
 
 async function openAdvanced() {
@@ -223,17 +274,17 @@ function showInlineAdvanced() {
     document.body.appendChild(host);
   }
   host.hidden = false;
-  host.innerHTML = advancedHtml(config.servers.join("\n"), advancedStatus(), snap?.status === "offline" ? snap.error ?? "" : "", chrome.launch_at_login);
+  host.innerHTML = advancedHtml(config.servers.join("\n"), advancedStatus(), settingsError, chrome.launch_at_login, testResult);
 }
 
 function goSettings() {
-  ui = { page: "settings", index: 0, drill: null, row: 0, log: null, logPage: 0 };
+  ui = jumpPage("settings");
   settingsError = "";
   render();
 }
 
 function goMain() {
-  ui = { page: "main", index: 0, drill: null, row: 0, log: null, logPage: 0 };
+  ui = jumpPage("main");
   settingsError = "";
   render();
 }
@@ -248,9 +299,19 @@ document.addEventListener("click", async (event) => {
   if (act === "collapse" || act === "expand") return;
   if (act === "retry") return invoke("retry_now");
   if (act === "quit") return invoke("quit");
-  if (act === "next") return press("next");
-  if (act === "open") return press("open");
-  if (act === "page") return press("page");
+  if (act === "back" || act === "home" || act === "page" || act === "open") return runControl(act);
+  const sized = target.closest<HTMLElement>("[data-size]")?.dataset.size;
+  if (sized) {
+    void resizeTo(Number(sized));
+    return;
+  }
+  const dot = target.closest<HTMLElement>("[data-dot]")?.dataset.dot;
+  if (dot === "main" || dot === "sleeping" || dot === "friends" || dot === "settings") {
+    ui = jumpPage(dot);
+    settingsError = "";
+    render();
+    return;
+  }
   if (act === "advanced") return openAdvanced();
   if (act === "login") {
     const enabled = target.closest<HTMLElement>("[data-act=login]")?.getAttribute("aria-pressed") !== "true";
@@ -287,7 +348,7 @@ document.addEventListener("click", async (event) => {
   if (shellPick) {
     appearance = { ...appearance, shell: shellPick };
     installShell(deviceEl, appearance.shell);
-    ui = { ...ui, page: "settings", index: 0, drill: null, row: 0, log: null, logPage: 0 };
+    ui = { ...ui, page: "settings", index: 0, drill: null, row: 0, log: null, logPage: 0, notice: null };
     settingsError = "";
     void saveAppearance();
     render();
@@ -298,7 +359,7 @@ document.addEventListener("click", async (event) => {
     const ids = idsFor(snap, ui, appearance);
     const index = ids.indexOf(picked);
     if (index < 0) return;
-    if (ui.index === index) press("open");
+    if (ui.index === index) runControl("open");
     else {
       ui = { ...ui, index };
       render();
@@ -307,9 +368,9 @@ document.addEventListener("click", async (event) => {
   }
   const go = target.closest<HTMLElement>("[data-go]")?.dataset.go;
   if (go) {
-    const ids = idsFor(snap, { page: "settings", index: 0, drill: null, row: 0, log: null, logPage: 0 }, appearance);
-    ui = { page: "settings", index: Math.max(0, ids.indexOf(go)), drill: null, row: 0, log: null, logPage: 0 };
-    press("open");
+    const ids = idsFor(snap, { page: "settings", index: 0, drill: null, row: 0, log: null, logPage: 0, notice: null }, appearance);
+    ui = { page: "settings", index: Math.max(0, ids.indexOf(go)), drill: null, row: 0, log: null, logPage: 0, notice: null };
+    runControl("open");
     return;
   }
   const logTurn = target.closest<HTMLElement>("[data-log]")?.dataset.log;
@@ -321,7 +382,7 @@ document.addEventListener("click", async (event) => {
   const rowPick = target.closest<HTMLElement>("[data-row]")?.dataset.row;
   if (rowPick != null && ui.drill && !ui.log) {
     const row = Number(rowPick);
-    if (ui.row === row) press("open");
+    if (ui.row === row) runControl("open");
     else {
       ui = selectRow(ui, row);
       render();
@@ -347,7 +408,8 @@ document.addEventListener("click", async (event) => {
     } catch {
       // The panel keeps the last status.
     }
-    paintAdvanced();
+    testResult = snap?.status === "live" ? "" : snap?.error ?? "No answer";
+    paintAdvanced(true);
     return;
   }
   if (act) return;
@@ -362,71 +424,43 @@ document.addEventListener("click", async (event) => {
 
 document.addEventListener("keydown", (event) => {
   const typing = (event.target as HTMLElement).closest("textarea, input");
-  if (event.key === "Escape") {
-    event.preventDefault();
-    void place("collapsed");
-    return;
-  }
-  if (typing && event.key !== "Tab") return;
-  if (event.metaKey || event.ctrlKey || event.altKey) return;
-  if (event.key === "ArrowRight" || event.key === "a" || event.key === "A") {
-    event.preventDefault();
-    press("next");
-  } else if (event.key === "ArrowLeft") {
-    event.preventDefault();
-    const step = holdOpen(ui);
-    if (step.edit) {
-      appearance = applyEdit(appearance, snap, ui, step.edit);
-      installShell(deviceEl, appearance.shell);
-      void saveAppearance();
-      render();
-      return;
-    }
-    const ctx = controlContext(snap, screen());
-    if (!ui.drill && ctx.ids.length >= 2 && !ctx.paged) {
-      ui = { ...ui, index: (ui.index - 1 + ctx.ids.length) % ctx.ids.length };
-      render();
-    }
-  } else if (event.key === "Enter" || event.key === "b" || event.key === "B") {
-    event.preventDefault();
-    press("open");
-  } else if (event.key === "Tab" || event.key === "l" || event.key === "L" || event.key === "c" || event.key === "C") {
-    event.preventDefault();
-    press("page");
-  }
+  if (typing) return;
+  const control = controlFor(event);
+  if (!control) return;
+  event.preventDefault();
+  runControl(control);
 });
 
-let holdTimer = 0;
-let held = false;
-document.addEventListener("pointerdown", (event) => {
-  const act = (event.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
-  if (act !== "page" && act !== "open") return;
-  held = false;
-  window.clearTimeout(holdTimer);
-  holdTimer = window.setTimeout(() => {
-    held = true;
-    if (act === "page") press("home");
-    else {
-      const step = holdOpen(ui);
-      if (!step.edit) return;
-      appearance = applyEdit(appearance, snap, ui, step.edit);
-      installShell(deviceEl, appearance.shell);
-      void saveAppearance();
+document.addEventListener("pointerover", (event) => {
+  const target = event.target as HTMLElement;
+  if (!target.closest) return;
+  const row = target.closest<HTMLElement>("[data-row]");
+  if (row && ui.drill && !ui.log) {
+    const next = Number(row.dataset.row);
+    if (Number.isFinite(next) && ui.row !== next) {
+      ui = selectRow(ui, next);
       render();
     }
-  }, 600);
+    return;
+  }
+  const pick = target.closest<HTMLElement>("[data-pick]")?.dataset.pick;
+  if (pick && ui.page === "settings" && !ui.notice) {
+    const index = idsFor(snap, ui, appearance).indexOf(pick);
+    if (index >= 0 && ui.index !== index) {
+      ui = { ...ui, index };
+      render();
+    }
+    return;
+  }
+  if (ui.drill || ui.page === "settings" || ui.notice || ui.log) return;
+  const id = target.closest<HTMLElement>("[data-id]")?.dataset.id;
+  if (!id || !snap?.summary) return;
+  const index = idsFor(snap, ui, appearance).indexOf(id);
+  if (index >= 0 && ui.index !== index) {
+    ui = { ...ui, index };
+    render();
+  }
 });
-document.addEventListener("pointerup", () => window.clearTimeout(holdTimer));
-document.addEventListener(
-  "click",
-  (event) => {
-    if (!held) return;
-    held = false;
-    event.preventDefault();
-    event.stopPropagation();
-  },
-  true,
-);
 
 document.addEventListener("visibilitychange", () => {
   visible = !document.hidden;
@@ -462,6 +496,7 @@ function clampScale(scale: number, screenMode: boolean) {
 }
 
 let grip: { x: number; y: number; start: number; baseW: number; baseH: number; corner: string; screen: boolean; next: number } | null = null;
+let fitTimer = 0;
 
 function tipText(scale: number): string {
   return `${Math.round(scale * 100)}% · drag corner`;
@@ -495,6 +530,17 @@ document.addEventListener("pointerout", (event) => {
   hideTip();
 });
 
+async function beginNativeResize(): Promise<boolean> {
+  try {
+    await invoke("prepare_resize");
+  } catch {
+    return false;
+  }
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().startResizeDragging("SouthEast");
+  return true;
+}
+
 document.addEventListener("pointerdown", (event) => {
   const handle = (event.target as HTMLElement).closest<HTMLElement>(".grip");
   if (!handle || event.button !== 0 || document.body.dataset.placement === "collapsed") return;
@@ -513,6 +559,12 @@ document.addEventListener("pointerdown", (event) => {
     next: start,
   };
   showTip(tipText(start));
+  const token = grip;
+  void beginNativeResize().then((native) => {
+    if (!native || grip !== token) return;
+    grip = null;
+    applyChrome(chrome);
+  });
 });
 
 document.addEventListener("pointermove", (event) => {
@@ -638,6 +690,14 @@ async function start() {
   await listen<boolean>("popup-visible", (event) => {
     visible = event.payload;
     render();
+  });
+  await listen<WindowState>("chrome", (event) => {
+    chrome = event.payload;
+    applyChrome(chrome);
+    if (chrome.screen && chrome.placement === "expanded") {
+      window.clearTimeout(fitTimer);
+      fitTimer = window.setTimeout(() => void fit(), 180);
+    }
   });
   try {
     chrome = await invoke<WindowState>("window_state");

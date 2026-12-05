@@ -123,11 +123,29 @@ function publish(next) {
   }
 }
 
+let holdConnecting = false;
+
+const QUIET_MS = 30_000;
+const BACKOFF_MS = [1000, 2000, 5000, 10000, 15000];
+
+function nextBackoff(current) {
+  const index = BACKOFF_MS.indexOf(current);
+  if (index < 0) return BACKOFF_MS[0];
+  return BACKOFF_MS[Math.min(index + 1, BACKOFF_MS.length - 1)];
+}
+
+function inQuiet(downSince, now, hasSummary) {
+  return Boolean(hasSummary) && downSince != null && now - downSince < QUIET_MS;
+}
+
 function emit() {
-  const states = servers.map((url) => links.get(url) ?? { status: "connecting", error: null, retry_at_ms: null, summary: null });
+  if (holdConnecting) return;
+  const now = Date.now();
+  const states = servers.map((url) => links.get(url) ?? { status: "connecting", error: null, retry_at_ms: null, summary: null, down_since_ms: null });
   const live = states.some((s) => s.status === "live");
+  const quiet = states.some((s) => s.status !== "live" && inQuiet(s.down_since_ms, now, s.summary));
   const connecting = states.some((s) => s.status === "connecting");
-  const status = live ? "live" : connecting ? "connecting" : "offline";
+  const status = live ? "live" : quiet || connecting ? "connecting" : "offline";
   const error = status === "live" ? null : (states.find((s) => s.error)?.error ?? null);
   const retriesAt = states.map((s) => s.retry_at_ms).filter((n) => n != null);
   const parts = servers.flatMap((url, i) => (states[i].summary ? [{ url, summary: states[i].summary }] : []));
@@ -138,6 +156,7 @@ function emit() {
     error,
     retry_at_ms: status === "offline" && retriesAt.length ? Math.min(...retriesAt) : null,
     summary: mergeSummaries(parts, servers.length > 1),
+    reconnecting: quiet && status !== "live",
   });
 }
 
@@ -231,17 +250,32 @@ async function stream(server, signal, onSummary) {
 async function follow(url, gen) {
   let backoff = 1000;
   let summary = links.get(url)?.summary ?? null;
+  let downSince = links.get(url)?.down_since_ms ?? null;
+  let lastError = links.get(url)?.error ?? null;
   while (epoch === gen) {
-    setLink(url, { status: "connecting", error: null, retry_at_ms: null, summary });
+    const now = Date.now();
+    const quiet = inQuiet(downSince, now, summary);
+    const failed = downSince != null && !quiet;
+    setLink(url, {
+      status: failed ? "offline" : "connecting",
+      error: failed || quiet ? lastError : null,
+      retry_at_ms: null,
+      summary,
+      down_since_ms: downSince,
+    });
     const ctrl = new AbortController();
     controllers.set(url, ctrl);
     let failure = null;
+    let got = false;
     try {
       failure = await stream(url, ctrl.signal, (next) => {
         if (epoch !== gen) return;
         summary = next;
+        got = true;
         backoff = 1000;
-        setLink(url, { status: "live", error: null, retry_at_ms: null, summary });
+        downSince = null;
+        lastError = null;
+        setLink(url, { status: "live", error: null, retry_at_ms: null, summary, down_since_ms: null });
       });
     } catch (error) {
       if (!ctrl.signal.aborted) failure = errorMessage(error);
@@ -249,12 +283,41 @@ async function follow(url, gen) {
     if (controllers.get(url) === ctrl) controllers.delete(url);
     if (epoch !== gen) return;
     if (failure == null) failure = "server closed the stream";
+    if (got) {
+      backoff = 1000;
+      downSince = null;
+    }
+    const dropped = Date.now();
+    if (downSince == null) downSince = dropped;
+    lastError = failure;
     const delay = backoff;
-    backoff = Math.min(backoff * 2, 30_000);
-    setLink(url, { status: "offline", error: failure, retry_at_ms: Date.now() + delay, summary });
-    const woke = await wait(delay);
-    if (woke) backoff = 1000;
+    setLink(url, { status: "offline", error: failure, retry_at_ms: dropped + delay, summary, down_since_ms: downSince });
+    const woke = await waitBackoff(delay, () => {
+      if (epoch !== gen) return;
+      if (downSince != null && !inQuiet(downSince, Date.now(), summary)) {
+        setLink(url, { status: "offline", error: lastError, retry_at_ms: dropped + delay, summary, down_since_ms: downSince });
+      }
+    });
+    if (epoch !== gen) return;
+    backoff = woke ? 1000 : nextBackoff(delay);
   }
+}
+
+async function waitBackoff(ms, onTick) {
+  const startWall = Date.now();
+  const startMono = performance.now();
+  while (Date.now() - startWall < ms) {
+    onTick();
+    const left = ms - (Date.now() - startWall);
+    if (left <= 0) break;
+    const woke = await wait(Math.min(left, 250));
+    if (woke) return true;
+    const wall = Date.now() - startWall;
+    const mono = performance.now() - startMono;
+    if (wall > mono + 2000) return true;
+  }
+  onTick();
+  return false;
 }
 
 async function loop() {
@@ -271,7 +334,7 @@ async function loop() {
       if (epoch !== gen) stop();
     });
     if (!servers.length) {
-      publish({ server: "", links: [], status: "connecting", error: null, retry_at_ms: null, summary: null });
+      publish({ server: "", links: [], status: "connecting", error: null, retry_at_ms: null, summary: null, reconnecting: false });
       await changed;
     } else {
       emit();
@@ -397,6 +460,27 @@ createServer((req, res) => {
         screen = Boolean(args.enabled);
         if (screen && placement === "collapsed") placement = "expanded";
         return send(res, 200, { result: windowSnapshot() });
+      }
+      if (cmd === "drop_feed") {
+        for (const ctrl of controllers.values()) ctrl.abort();
+        return send(res, 200, { result: null });
+      }
+      if (cmd === "stall_feed") {
+        holdConnecting = Boolean(args.on);
+        if (holdConnecting) {
+          publish({
+            server: servers[0] ?? "",
+            links: servers.map((url) => ({ url, label: hostLabel(url), status: "connecting", error: null })),
+            status: "connecting",
+            error: null,
+            retry_at_ms: null,
+            summary: null,
+            reconnecting: false,
+          });
+        } else {
+          emit();
+        }
+        return send(res, 200, { result: null });
       }
       if (cmd === "drag_window") {
         drags += 1;

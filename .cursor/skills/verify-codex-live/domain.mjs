@@ -13,6 +13,7 @@
  * @property {string | null} error
  * @property {number | null} retry_at_ms
  * @property {object | null} summary
+ * @property {boolean} [reconnecting]
  */
 
 /**

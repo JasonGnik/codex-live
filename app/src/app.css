@@ -171,7 +171,10 @@ body[data-surface="screen"] .sohint { display: block; }
 }
 .c-mark.ask { background: #ff2e88; }
 .c-mark.err { background: #ff3b3b; }
-.bkey { font: 10px "Press Start 2P", monospace; }
+.cap { font: 14px "VT323", monospace; letter-spacing: 0.3px; }
+.cap.on { font-size: 13px; }
+body[data-back="off"] .btn.back { opacity: 0.35; }
+.hit[disabled] { pointer-events: none; }
 .sohint { display: none; position: absolute; left: 12px; bottom: 5px; font: 16px/16px "VT323", monospace; color: #a9b1c2; }
 .sztip {
   position: absolute;
@@ -456,6 +459,7 @@ textarea:focus { outline: 1px solid var(--soft); }
 #app.v .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 #app.v .v-hd { display: flex; align-items: center; height: 16px; gap: 6px; padding: 0 2px; border-bottom: 1px solid var(--line); }
 #app.v .v-t { font: 8px/8px "Press Start 2P", monospace; color: #ffe14a; white-space: nowrap; }
+#app.v .re { flex: none; color: #ffe14a; font: 16px/16px "VT323", monospace; }
 #app.v .v-pg { margin: 0 auto; display: flex; align-items: center; gap: 4px; }
 #app.v .pg { color: var(--txt); font: 16px/15px "VT323", monospace; background: transparent; }
 #app.v .v-en { margin-left: auto; display: flex; align-items: center; gap: 4px; white-space: nowrap; color: #b6ff3b; font-size: 16px; }
@@ -467,17 +471,10 @@ textarea:focus { outline: 1px solid var(--soft); }
   position: absolute; left: 5px; right: 5px; bottom: 4px; background: #07080c;
 }
 #app.v .v-fl { display: flex; align-items: center; height: 16px; gap: 8px; white-space: nowrap; min-width: 0; }
-#app.v .v-k { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1 1 auto; max-width: 100%; background: transparent; color: var(--txt); }
-#app.v .v-k.c { flex: 0 0 auto; max-width: none; }
-#app.v .kc { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; background: var(--kc, #ff2e88); color: #05040a; font: 8px/8px "Press Start 2P", monospace; flex: none; }
-#app.v .kn { display: flex; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 16px; line-height: 16px; }
-#app.v .kp { flex: none; white-space: pre; }
-#app.v .kname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-#app.v .v-k.c .kn,
-#app.v .v-k.c .kname { overflow: visible; flex: none; text-overflow: clip; }
+#app.v .hint { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 16px/16px "VT323", monospace; color: var(--txt); }
 #app.v .v-dots { margin-left: auto; display: flex; gap: 3px; flex: none; }
-#app.v .v-dots i { width: 5px; height: 5px; background: #2c3240; }
-#app.v .v-dots i.on { background: #ffe14a; }
+#app.v .v-dots button { width: 8px; height: 8px; padding: 0; border: 0; background: #2c3240; }
+#app.v .v-dots button.on { background: #ffe14a; }
 #app.v .vtl {
   position: relative; min-width: 0; min-height: 0; width: 100%; height: 100%;
   padding: 3px; text-align: left; overflow: hidden; cursor: pointer;
@@ -555,10 +552,12 @@ textarea:focus { outline: 1px solid var(--soft); }
 #app.v .tok span { color: var(--soft); }
 #app.v .h-t { display: flex; align-items: center; justify-content: space-between; height: 13px; font: 8px/8px "Press Start 2P", monospace; color: var(--soft); }
 #app.v .h-t em { font: 16px/15px "VT323", monospace; }
-#app.v .hr { display: flex; align-items: center; gap: 4px; height: 17px; min-width: 0; width: 100%; text-align: left; }
-#app.v .hr .hn { width: auto; max-width: 72px; flex: 0 0 auto; color: var(--c); }
-#app.v .hr .hl2 { flex: 1 1 auto; min-width: 0; padding-right: 6px; }
-#app.v .hr .hs { flex: 0 0 auto; width: auto; display: flex; align-items: center; }
+#app.v .hr { display: flex; align-items: center; gap: 0; height: 17px; min-width: 0; width: 100%; padding-right: 6px; text-align: left; }
+#app.v .hr .hn { display: flex; align-items: center; gap: 2px; width: 64px; flex: 0 0 64px; margin-right: 8px; color: var(--c); min-width: 0; }
+#app.v .hr .hn .hp { flex: none; width: 16px; height: 16px; }
+#app.v .hr .hn .ht { min-width: 0; }
+#app.v .hr .hl2 { flex: 1 1 auto; min-width: 0; }
+#app.v .hr .hs { flex: 0 0 auto; width: auto; margin-left: 0; display: flex; align-items: center; justify-content: flex-end; }
 #app.v .hr .hs-dot { display: none; width: 6px; height: 6px; background: currentColor; flex: none; }
 #app.v .hr.tight .hs-word { display: none; }
 #app.v .hr.tight .hs-dot { display: block; }
@@ -608,6 +607,12 @@ textarea:focus { outline: 1px solid var(--soft); }
 #app.v .vsl { display: flex; justify-content: space-between; align-items: center; height: 12px; margin-top: 2px; padding: 0 2px; font: 8px/8px "Press Start 2P", monospace; color: var(--soft); }
 #app.v .vsl em { font: 16px/15px "VT323", monospace; }
 #app.v .vtiles { display: flex; gap: 4px; margin-top: 2px; }
+#app.v .sizes { display: flex; gap: 4px; margin-top: 2px; }
+#app.v .sizes.sel { outline: 1px dashed #ffe14a; outline-offset: 1px; }
+#app.v .sz { flex: 1; height: 18px; box-shadow: inset 0 0 0 1px #2c3240; color: var(--soft); font-size: 16px; background: transparent; }
+#app.v .sz.hot { box-shadow: inset 0 0 0 2px #ffe14a; color: var(--txt); }
+#app.v .soon { position: absolute; left: 8px; right: 8px; top: 28px; bottom: 28px; display: flex; align-items: center; justify-content: center; text-align: center; }
+#app.v .soon .t1 { font-size: 18px; line-height: 20px; white-space: normal; }
 #app.v .vtile { flex: 1; height: 28px; display: flex; align-items: center; justify-content: center; gap: 4px; box-shadow: inset 0 0 0 1px #2c3240; color: var(--soft); font-size: 16px; }
 #app.v .megg { width: 16px; height: 20px; flex: none; display: block; }
 #app.v .vtile.on { box-shadow: inset 0 0 0 2px #ffe14a; color: var(--txt); }

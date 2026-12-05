@@ -895,7 +895,7 @@ async function checkSubs(ctx) {
   }
   const blank = rows.find((item) => item.name === "worker-2");
   if (!blank || blank.activity) throw new Error(`worker-2 should leave a missing phrase blank, saw ${JSON.stringify(blank)}`);
-  await ctx.page.locator(".bp-back").click();
+  await ctx.page.locator(".hit[data-act=back]").click();
   await ctx.page.locator(".v-t", { hasText: "WORKING" }).waitFor({ timeout: 15000 });
   return wanted.join(", ");
 }
@@ -925,7 +925,7 @@ async function checkLive(ctx) {
     return now.length > 0 && now !== prev;
   }, before, { timeout: 20000 });
   const after = (await ctx.page.locator(".hr .hs").allTextContents()).join("|");
-  await ctx.page.locator(".bp-back").click();
+  await ctx.page.locator(".hit[data-act=back]").click();
   await ctx.page.locator(".v-t", { hasText: "WORKING" }).waitFor({ timeout: 15000 });
   await capture(ctx.page, ctx.evidence, "playground");
   return `${before} -> ${after}`;
@@ -954,7 +954,7 @@ async function checkActivity(ctx) {
   if (observed.overflow !== "ellipsis" || observed.whiteSpace !== "nowrap") throw new Error(JSON.stringify(observed));
   if (parseFloat(observed.fontSize) < 16) throw new Error(`type shrunk to ${observed.fontSize}`);
   await capture(ctx.page, ctx.evidence, "drill");
-  await ctx.page.locator(".bp-back").click();
+  await ctx.page.locator(".hit[data-act=back]").click();
   return agent.plain_activity;
 }
 
@@ -968,7 +968,7 @@ async function checkLog(ctx) {
   if (/exec_|apply_patch|tool_result|session_start/.test(text)) throw new Error("a raw event is on the LCD");
   const shown = `Edited ${edited.text}`;
   if (!text.includes(shown)) throw new Error(`missing earlier line ${shown}`);
-  await ctx.page.locator(".bp-back").click();
+  await ctx.page.locator(".hit[data-act=back]").click();
   return `earlier line is ${shown}`;
 }
 
@@ -978,7 +978,7 @@ async function checkModel(ctx) {
   const text = await ctx.page.locator(".lcd").innerText();
   if (agent.model && text.includes(agent.model)) throw new Error(`model id ${agent.model} is on the LCD`);
   if (!text.includes("tokens this run")) throw new Error(text);
-  await ctx.page.locator(".bp-back").click();
+  await ctx.page.locator(".hit[data-act=back]").click();
   return "model id stays off the LCD; the token line is the run";
 }
 
@@ -997,29 +997,39 @@ async function checkDrillTokens(ctx) {
     throw new Error(`cumulative total on the line: ${line}`);
   }
   if (line.includes("2106k") || line.includes(`${agent.tokens.cached_input}k`)) throw new Error(line);
-  await ctx.page.locator(".bp-back").click();
+  await ctx.page.locator(".hit[data-act=back]").click();
   await ctx.page.locator(".hit[data-act=page]").click();
   await ctx.page.locator("[data-bot='Night Owl']").click();
   if (await ctx.page.locator(".tok").count()) throw new Error("Night Owl shows a token line for a database total");
-  await ctx.page.locator(".bp-back").click();
+  await ctx.page.locator(".hit[data-act=back]").click();
   return `${head}; cache stays in its own clause`;
 }
 
 async function checkOffline(ctx) {
-  await ctx.page.locator(".vemp", { hasText: "Can't reach the server" }).waitFor({ timeout: 15000 });
+  const hint = "Is Tailscale on? Your bot's computer may be asleep. Retrying…";
+  await ctx.page.locator(".vemp", { hasText: "Can't reach your server" }).waitFor({ timeout: 15000 });
   const lcd = await ctx.page.locator(".lcd").innerText();
   const host = new URL(ctx.instance.serverUrl).host;
-  if (lcd.includes(host) || lcd.includes(ctx.instance.serverUrl)) throw new Error("the server URL is on the LCD");
-  if (!lcd.includes("HTTP 503")) throw new Error(lcd);
+  if (!lcd.includes(hint)) throw new Error(lcd);
+  if (lcd.includes(host) || lcd.includes(ctx.instance.serverUrl) || /https?:/i.test(lcd)) throw new Error("the server URL is on the LCD");
+  if (lcd.includes("HTTP 503") || lcd.toLowerCase().includes("timed out")) throw new Error(lcd);
   await ctx.page.locator('button[data-act="retry"]').waitFor();
   if (!(await ctx.page.locator(".vemp .spr.st-error").count())) throw new Error("offline sprite is not the error state");
   await ctx.page.locator(".adv", { hasText: "Advanced" }).click();
   await ctx.page.locator("#advanced #servers").waitFor();
+  if (await ctx.page.locator("#advanced [data-k=test]").count()) throw new Error("raw error is showing before Test");
   const listed = await ctx.page.locator("#advanced #servers").inputValue();
   if (!listed.includes(ctx.instance.serverUrl)) throw new Error(`advanced list ${listed}`);
-  if ((await ctx.page.locator(".lcd").innerText()).includes(host)) throw new Error("opening Advanced put the host on the LCD");
+  await ctx.page.locator("#advanced [data-adv=test]").click();
+  await ctx.page.locator("#advanced [data-k=test]", { hasText: "HTTP 503" }).waitFor({ timeout: 5000 });
+  const after = await ctx.page.locator(".lcd").innerText();
+  if (after.includes(host) || after.includes("HTTP 503") || /https?:/i.test(after)) throw new Error("opening Advanced put the error on the LCD");
+  await ctx.page.evaluate(() => {
+    const host = document.getElementById("advanced");
+    if (host) host.hidden = true;
+  });
   await capture(ctx.page, ctx.evidence, "offline");
-  return `${url} ${err}`;
+  return "plain offline copy; HTTP 503 only in the Test result";
 }
 
 async function replaceDownServer(instance) {
@@ -1049,7 +1059,7 @@ async function checkRetry(ctx) {
     const body = (await getJson(`${ctx.instance.bridgeUrl}/health`)).body;
     return body.retries > before;
   }, 5000);
-  await ctx.page.locator(".vemp", { hasText: "Can't reach the server" }).waitFor();
+  await ctx.page.locator(".vemp", { hasText: "Can't reach your server" }).waitFor();
   await replaceDownServer(ctx.instance);
   await ctx.page.locator('button[data-act="retry"]').click();
   await ctx.page.locator(".v-t", { hasText: "WORKING" }).waitFor({ timeout: 15000 });
@@ -1377,16 +1387,17 @@ async function checkWidgetDrag(ctx) {
   const before = (await windowHealth(ctx.instance)).drags;
   await ctx.page.mouse.click(box.x + 24, box.y + 24);
   const dragged = await waitWindow(ctx.instance, (win) => win.drags === before + 1);
-  await ctx.page.locator(".hit[data-act=next]").click();
+  await ctx.page.locator(".hit[data-act=page]").click();
   await sleep(200);
-  if ((await windowHealth(ctx.instance)).drags !== dragged.drags) throw new Error("button A started a drag");
+  if ((await windowHealth(ctx.instance)).drags !== dragged.drags) throw new Error("Next page started a drag");
+  await ctx.page.locator(".hit[data-act=home]").click();
   await ctx.page.locator(".vtl").first().click();
-  await ctx.page.locator(".bp-back").waitFor({ timeout: 15000 });
+  await ctx.page.locator(".bp").waitFor({ timeout: 15000 });
   await sleep(200);
   if ((await windowHealth(ctx.instance)).drags !== dragged.drags) throw new Error("a bot tile started a drag");
-  await ctx.page.locator(".bp-back").click();
+  await ctx.page.locator(".hit[data-act=back]").click();
   await ctx.page.locator(".vtl").first().waitFor({ timeout: 15000 });
-  return "egg corner drags; button A and a bot tile do not";
+  return "egg corner drags; Next page and a bot tile do not";
 }
 
 async function checkWidgetCharm(ctx) {
@@ -1527,27 +1538,26 @@ async function savedSettings(instance) {
 
 async function checkDeviceButtons(ctx) {
   await closeAdvanced(ctx.page);
+  const caps = await ctx.page.locator("#shell text.cap").evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? "").trim()));
+  if (caps.join("|") !== "◂ BACK|HOME|NEXT ▸") throw new Error(`caps ${caps.join("|")}`);
+  const size = await ctx.page.locator("#shell text.cap").first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  if (size < 12) throw new Error(`cap type ${size}`);
+  if (!(await ctx.page.locator(".hit[data-act=back]").isDisabled())) throw new Error("BACK is enabled on Main");
   const first = await ctx.page.locator(".vtl.sel").getAttribute("data-bot");
-  await ctx.page.locator(".hit[data-act=next]").click();
+  const line = (await ctx.page.locator(".hint").innerText()).replace(/\s+/g, " ").trim();
+  if (line !== `Enter or click: open ${first}`) throw new Error(line);
+  await ctx.page.keyboard.press("ArrowRight");
   const second = await ctx.page.locator(".vtl.sel").getAttribute("data-bot");
-  if (!second || second === first) throw new Error("button A did not move the selection");
-  await ctx.page.locator(".v-k", { hasText: "Next bot" }).click();
-  const third = await ctx.page.locator(".vtl.sel").getAttribute("data-bot");
-  if (third === second) throw new Error("the footer hint did not move the selection");
-  await ctx.page.locator(".hit[data-act=open]").click();
+  if (!second || second === first) throw new Error("ArrowRight did not move the selection");
+  await ctx.page.keyboard.press("Enter");
   await ctx.page.locator(".bp").waitFor({ timeout: 15000 });
   await ctx.page.locator(".hit[data-act=page]").click();
   await ctx.page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
-  const box = await ctx.page.locator(".hit[data-act=page]").boundingBox();
-  if (!box) throw new Error("button C has no box");
-  await ctx.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await ctx.page.mouse.down();
-  await sleep(700);
-  await ctx.page.mouse.up();
+  await ctx.page.locator(".hit[data-act=home]").click();
   await ctx.page.locator(".vtl").first().waitFor({ timeout: 15000 });
   const mode = (await ctx.page.locator("#app").getAttribute("class")) ?? "";
-  if (mode.includes("sleeping")) throw new Error("hold C stayed on the sleeping page");
-  return `${first} -> ${second} -> ${third}; hold C returns to main`;
+  if (mode.includes("sleeping")) throw new Error("HOME stayed on the sleeping page");
+  return `${first} -> ${second}; HOME returns to main`;
 }
 
 async function checkDeviceNap(ctx) {
@@ -1603,7 +1613,8 @@ async function checkDeviceAlerts(ctx) {
   await ctx.page.reload({ waitUntil: "domcontentloaded" });
   await ctx.page.locator("#app .alert[aria-label='Needs you']").first().waitFor({ timeout: 15000 });
   const before = (await getJson(`${ctx.instance.bridgeUrl}/health`)).body.notes ?? [];
-  await ctx.page.locator(".hit[data-act=next]").click();
+  await ctx.page.locator(".hit[data-act=page]").click();
+  await ctx.page.locator(".hit[data-act=home]").click();
   if (!(await ctx.page.locator("#app .alert[aria-label='Needs you']").count())) {
     throw new Error("the needs-you badge was cleared");
   }
@@ -1640,24 +1651,29 @@ async function checkDeviceShells(ctx) {
   }
   const outline = await ctx.page.locator(".vtiles").evaluate((el) => getComputedStyle(el).outlineStyle);
   if (outline === "dashed") throw new Error("the shell row outline selects every tile");
-  await ctx.page.locator(".hit[data-act=open]").click();
+  await ctx.page.keyboard.press("Enter");
   await ctx.page.locator("#shell[data-shell=smoke]").waitFor({ timeout: 15000 });
   await waitFor("smoke saved", async () => (await savedSettings(ctx.instance)).shell === "smoke");
   await ctx.page.reload({ waitUntil: "domcontentloaded" });
   await ctx.page.locator("#shell[data-shell=smoke]").waitFor({ timeout: 15000 });
   await openSettings(ctx.page);
-  await ctx.page.locator(".hit[data-act=open]").click();
+  await ctx.page.keyboard.press("Enter");
   await ctx.page.locator("#shell[data-shell=bubble]").waitFor({ timeout: 15000 });
-  await ctx.page.locator(".hit[data-act=open]").click();
+  await ctx.page.keyboard.press("Enter");
   await ctx.page.locator("#shell[data-shell=lemon-pop]").waitFor({ timeout: 15000 });
   await waitFor("lemon saved", async () => (await savedSettings(ctx.instance)).shell === "lemon-pop");
   await ctx.page.locator(".hit[data-act=page]").click();
   return "lemon-pop, smoke, bubble, lemon-pop";
 }
 
+async function selectCharacter(page) {
+  for (let i = 0; i < 4 && !(await page.locator(".vcr.sel").count()); i++) await page.keyboard.press("ArrowDown");
+  await page.locator(".vcr.sel").waitFor({ timeout: 15000 });
+}
+
 async function checkDevicePickers(ctx) {
   await openSettings(ctx.page);
-  await ctx.page.locator(".hit[data-act=next]").click();
+  await selectCharacter(ctx.page);
   const bot = (await ctx.page.locator(".vcr.sel .vcb").innerText()).trim();
   const paint = await ctx.page.locator(".vcr.sel").evaluate((el) => {
     const name = getComputedStyle(el.querySelector(".vcb")).color;
@@ -1667,17 +1683,17 @@ async function checkDevicePickers(ctx) {
   if (paint.name === paint.token) throw new Error(`bot name is not its character color ${paint.name}`);
   if (!paint.label.includes("◂") || !paint.label.includes("▸") || !/\/13/.test(paint.label)) throw new Error(paint.label);
   const before = (await ctx.page.locator(".vcr.sel .cvn").innerText()).trim();
-  const verb = (await ctx.page.locator(".v-k", { hasText: "Next character" }).innerText()).trim();
-  if (!verb.includes("Next character")) throw new Error(verb);
-  await ctx.page.locator(".hit[data-act=open]").click();
+  const verb = (await ctx.page.locator(".hint").innerText()).replace(/\s+/g, " ").trim();
+  if (!verb.toLowerCase().includes("next character")) throw new Error(verb);
+  await ctx.page.keyboard.press("Enter");
   await ctx.page.waitForFunction((label) => document.querySelector(".vcr.sel .cvn")?.textContent?.trim() !== label, before);
   await waitFor("character saved", async () => Boolean((await savedSettings(ctx.instance)).characters?.[bot]));
   await ctx.page.reload({ waitUntil: "domcontentloaded" });
   await openSettings(ctx.page);
-  await ctx.page.locator(".hit[data-act=next]").click();
+  await selectCharacter(ctx.page);
   const after = (await ctx.page.locator(".vcr.sel .cvn").innerText()).trim();
   if (after === before) throw new Error("the character did not persist");
-  for (let i = 0; i < 12; i++) await ctx.page.locator(".hit[data-act=open]").click();
+  for (let i = 0; i < 12; i++) await ctx.page.keyboard.press("Enter");
   const back = (await ctx.page.locator(".vcr.sel .cvn").innerText()).trim();
   if (back !== before) throw new Error(`cycled to ${back}, wanted ${before}`);
   await ctx.page.locator(".hit[data-act=page]").click();
@@ -1702,13 +1718,13 @@ async function checkDeviceFriends(ctx) {
   if (src.includes('"log"')) throw new Error("log is still a page");
   const pages = await ctx.page.locator("#shell").getAttribute("data-pages");
   if (pages !== "main sleeping friends settings") throw new Error(pages ?? "no data-pages");
-  const dots = await ctx.page.locator(".v-dots i").count();
+  const dots = await ctx.page.locator(".v-dots button").count();
   if (dots !== 4) throw new Error(`${dots} page dots`);
   await gotoPage(ctx.page, "FRIENDS");
   const text = await ctx.page.locator(".lcd").innerText();
   if (!text.includes("Friends is locked")) throw new Error(text);
   if (!text.includes("Connect GitHub")) throw new Error(text);
-  await ctx.page.locator(".v-k", { hasText: "Go to Connect GitHub" }).click();
+  await ctx.page.locator("button", { hasText: "Go to Connect GitHub" }).click();
   await ctx.page.locator(".v-t", { hasText: "SETTINGS" }).waitFor({ timeout: 15000 });
   if (!(await ctx.page.locator(".ghb.sel").count())) throw new Error("GitHub row was not selected");
   await ctx.page.locator(".hit[data-act=page]").click();
@@ -1888,7 +1904,8 @@ async function checkWidgetScreen(ctx) {
     await ctx.page.locator(".bp").waitFor({ timeout: 15000 });
     const bot = await ctx.page.locator("#app").evaluate((el) => el.getBoundingClientRect().height);
     if (bot < 300) throw new Error(`bot page did not grow (${bot})`);
-    await ctx.page.locator(".bp-back").click();
+    await ctx.page.keyboard.press("Escape");
+    await ctx.page.locator(".vtl").first().waitFor({ timeout: 15000 });
     await ctx.page.reload({ waitUntil: "domcontentloaded" });
     await ctx.page.waitForFunction(() => document.body.dataset.surface === "screen", null, { timeout: 15000 });
     const again = await ctx.page.locator(".lcd").boundingBox();
@@ -1908,11 +1925,11 @@ async function checkDeviceCycle(ctx) {
     await ctx.page.locator(".hit[data-act=page]").click();
   }
   await ctx.page.locator(".vtl").first().waitFor({ timeout: 15000 });
-  await ctx.page.keyboard.press("Tab");
+  await ctx.page.locator(".hit[data-act=page]").click();
   await ctx.page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
-  await ctx.page.locator(".v-k", { hasText: "Friends" }).click();
+  await ctx.page.locator(".hit[data-act=page]").click();
   await ctx.page.locator(".v-t", { hasText: "FRIENDS" }).waitFor({ timeout: 15000 });
-  await ctx.page.keyboard.press("c");
+  await ctx.page.locator(".hit[data-act=page]").click();
   await ctx.page.locator(".v-t", { hasText: "SETTINGS" }).waitFor({ timeout: 15000 });
   const lcd = await ctx.page.locator(".lcd").innerText();
   if (/\bLOG\b/.test(lcd) || lcd.includes(new URL(ctx.instance.serverUrl).host)) throw new Error("log or a hostname is on the LCD");
@@ -1926,12 +1943,13 @@ async function checkDeviceClick(ctx) {
     await ctx.page.locator(".hit[data-act=page]").click();
   }
   await ctx.page.locator(".vtl").first().waitFor({ timeout: 15000 });
-  const hit = await ctx.page.locator(".hit[data-act=next]").evaluate((el) => getComputedStyle(el).backgroundColor);
-  if (hit === "rgba(0, 0, 0, 0)") throw new Error("button A is fully transparent");
+  const hit = await ctx.page.locator(".hit[data-act=page]").evaluate((el) => getComputedStyle(el).backgroundColor);
+  if (hit === "rgba(0, 0, 0, 0)") throw new Error("Next page is fully transparent");
   await ctx.page.locator(".vtl").nth(1).click();
   await ctx.page.locator(".bp").waitFor({ timeout: 15000 });
-  await ctx.page.locator(".bp-back").click();
+  await ctx.page.locator(".hit[data-act=back]").click();
   await ctx.page.locator(".vtl").first().waitFor({ timeout: 15000 });
+  await ctx.page.locator(".vtl").first().hover();
   const selected = await ctx.page.locator(".vtl.sel").getAttribute("data-bot");
   await ctx.page.keyboard.press("ArrowRight");
   await ctx.page.waitForFunction((name) => document.querySelector(".vtl.sel")?.getAttribute("data-bot") !== name, selected);
@@ -1939,16 +1957,18 @@ async function checkDeviceClick(ctx) {
   await ctx.page.waitForFunction((name) => document.querySelector(".vtl.sel")?.getAttribute("data-bot") === name, selected);
   await ctx.page.keyboard.press("Enter");
   await ctx.page.locator(".bp").waitFor({ timeout: 15000 });
-  await ctx.page.locator(".bp-back").click();
+  await ctx.page.locator(".hit[data-act=back]").click();
   await ctx.page.locator(".vtl").first().waitFor({ timeout: 15000 });
-  await ctx.page.keyboard.press("Tab");
+  await ctx.page.locator(".hit[data-act=page]").click();
   await ctx.page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
   const cot = await ctx.page.locator(".vcot.sel").getAttribute("data-bot");
   await ctx.page.keyboard.press("ArrowRight");
+  if ((await ctx.page.locator(".vcot.sel").getAttribute("data-bot")) !== cot) throw new Error("ArrowRight moved the sleeping list");
+  await ctx.page.keyboard.press("ArrowDown");
   await ctx.page.waitForFunction((name) => document.querySelector(".vcot.sel")?.getAttribute("data-bot") !== name, cot);
   await ctx.page.locator(".vcot").first().click();
   await ctx.page.locator(".bp").waitFor({ timeout: 15000 });
-  await ctx.page.locator(".bp-back").click();
+  await ctx.page.locator(".hit[data-act=back]").click();
   await ctx.page.locator(".v-t", { hasText: "WORKING" }).waitFor({ timeout: 15000 });
   await gotoPage(ctx.page, "SETTINGS");
   await ctx.page.locator("[data-shell-pick=smoke]").click();
@@ -1966,9 +1986,9 @@ async function checkDeviceClick(ctx) {
   }
   const restored = (await ctx.page.locator(".vcr.sel .cvn").innerText()).trim();
   if (restored !== label) throw new Error(`character left on ${restored}`);
-  await ctx.page.keyboard.press("Tab");
+  await ctx.page.locator(".hit[data-act=page]").click();
   await ctx.page.locator(".vtl").first().waitFor({ timeout: 15000 });
-  return "tiles, cots, settings, and the A/B/C keys";
+  return "tiles, cots, settings, and the arrow keys";
 }
 
 async function checkDeviceLayout(ctx) {
@@ -2012,7 +2032,7 @@ async function checkDeviceLayout(ctx) {
       if (count === 12) {
         if (!klass.includes("nine") || tiles !== 9) throw new Error(`${klass} tiles ${tiles}`);
         if (!text.includes("1/2")) throw new Error(text);
-        await ctx.page.locator(".v-k", { hasText: "Next page" }).click();
+        await ctx.page.locator(".hit[data-act=page]").click();
         if (!(await ctx.page.locator(".lcd").innerText()).includes("2/2")) throw new Error("page did not turn");
       }
       if (count === 0 && !text.includes("No bots working right now")) throw new Error(text);
@@ -2030,32 +2050,18 @@ async function checkDeviceLayout(ctx) {
   return `layouts ${Object.entries(seen).map(([count, klass]) => `${count}:${klass.split(" ").slice(1).join(" ")}`).join(" ")}`;
 }
 
-async function footerLabels(page) {
-  return page.locator(".v-k").evaluateAll((nodes) =>
-    nodes.map((node) => ({
-      key: (node.querySelector(".kc")?.textContent ?? "").trim(),
-      label: (node.querySelector(".kn")?.textContent ?? "").replace(/\s+/g, " ").trim(),
-    })),
-  );
-}
-
-function hint(rows, key) {
-  return rows.find((row) => row.key === key)?.label ?? "";
-}
-
-function expectFooter(got, want) {
-  const expected = ["B", "A", "C"].flatMap((key) => (want[key] ? [{ key, label: want[key] }] : []));
-  const same =
-    got.length === expected.length &&
-    got.every((row, index) => row.key === expected[index].key && row.label === expected[index].label);
-  if (!same) throw new Error(`footer ${JSON.stringify(got)} wanted ${JSON.stringify(expected)}`);
+async function hintText(page) {
+  const node = page.locator(".hint");
+  if (!(await node.count())) return "";
+  return ((await node.innerText()) || "").replace(/\s+/g, " ").trim();
 }
 
 async function reachMain(page) {
   for (let i = 0; i < 6; i++) {
     const head = ((await page.locator(".v-t").innerText().catch(() => "")) || "").toUpperCase();
-    if (head.startsWith("WORKING") && !(await page.locator(".bp").count())) return;
-    await page.locator(".hit[data-act=page]").click();
+    if (head.startsWith("WORKING") && !(await page.locator(".bp").count()) && !(await page.locator(".v-t", { hasText: "LOG" }).count())) return;
+    if (head.startsWith("WORKING") && !(await page.locator(".bp, .lg-row").count())) return;
+    await page.locator(".hit[data-act=home]").click();
   }
   throw new Error("main did not open");
 }
@@ -2065,78 +2071,108 @@ async function checkDeviceKeys(ctx) {
   await closeAdvanced(page);
   await reachMain(page);
   await page.locator(".vtl").first().waitFor({ timeout: 15000 });
+  if (!(await page.locator(".hit[data-act=back]").isDisabled())) throw new Error("BACK is enabled on Main");
   const first = await page.locator(".vtl.sel").getAttribute("data-bot");
-  expectFooter(await footerLabels(page), { A: "Next bot", B: `Open ${first}`, C: "Sleeping" });
-  await page.locator(".hit[data-act=next]").click();
-  const second = await page.locator(".vtl.sel").getAttribute("data-bot");
-  if (!second || second === first) throw new Error("button A did not move the selection");
-  await page.keyboard.press("a");
-  const third = await page.locator(".vtl.sel").getAttribute("data-bot");
-  if (!third || third === second) throw new Error("key A did not move the selection");
-  await page.locator(".v-k", { hasText: "Open " }).click();
+  if ((await hintText(page)) !== `Enter or click: open ${first}`) throw new Error(await hintText(page));
+  await page.keyboard.press("ArrowRight");
+  const right = await page.locator(".vtl.sel").getAttribute("data-bot");
+  if (!right || right === first) throw new Error("ArrowRight stayed on the left tile");
+  await page.keyboard.press("ArrowRight");
+  if ((await page.locator(".vtl.sel").getAttribute("data-bot")) !== right) throw new Error("ArrowRight wrapped the grid");
+  await page.keyboard.press("ArrowDown");
+  const below = await page.locator(".vtl.sel").getAttribute("data-bot");
+  if (!below || below === right) throw new Error("ArrowDown stayed on the top row");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowUp");
+  if ((await page.locator(".vtl.sel").getAttribute("data-bot")) !== first) throw new Error("arrows did not return to the first tile");
+  await page.keyboard.press("Enter");
   await page.locator(".bp").waitFor({ timeout: 15000 });
-  const opened = (await page.locator(".bp-nm").innerText()).trim();
-  const botHints = await footerLabels(page);
-  if (!hint(botHints, "A").startsWith("Next: ") || !hint(botHints, "B").endsWith(" log") || hint(botHints, "C") !== "Sleeping") {
-    throw new Error(`bot footer ${JSON.stringify(botHints)}`);
-  }
-  await page.keyboard.press("a");
-  const selectedHelper = (await page.locator(".hr.sel .hn").innerText()).trim();
-  if (selectedHelper !== hint(botHints, "A").slice("Next: ".length)) throw new Error(`key A selected ${selectedHelper}`);
-  if ((await page.locator(".bp-nm").innerText()).trim() !== opened) throw new Error("A left the bot");
-  await page.locator(".bp-back").click();
+  if (!(await hintText(page)).endsWith("log")) throw new Error(await hintText(page));
+  await page.keyboard.press("ArrowDown");
+  const helper = (await page.locator(".hr.sel .hn").innerText()).trim();
+  if ((await hintText(page)) !== `Enter or click: open ${helper} log`) throw new Error(await hintText(page));
+  await page.keyboard.press("ArrowLeft");
+  if (!(await page.locator(".hr.sel").count())) throw new Error("ArrowLeft left the helper list");
+  await page.keyboard.press("Space");
+  await page.locator(".v-t", { hasText: "LOG" }).waitFor({ timeout: 15000 });
+  if (await hintText(page)) throw new Error(`log hint ${await hintText(page)}`);
+  await page.keyboard.press("Enter");
+  if (!(await page.locator(".v-t", { hasText: "LOG" }).count())) throw new Error("Enter left the log");
+  await page.keyboard.press("Escape");
+  await page.locator(".bp").waitFor({ timeout: 15000 });
+  await page.keyboard.press("Backspace");
   await page.locator(".vtl").first().waitFor({ timeout: 15000 });
-  await page.keyboard.press("c");
+
+  await page.locator(".hit[data-act=page]").click();
   await page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
   const sleeper = await page.locator(".vcot.sel").getAttribute("data-bot");
-  expectFooter(await footerLabels(page), { A: "Next bot", B: `Open ${sleeper}`, C: "Friends" });
-  await page.locator(".v-k", { hasText: "Next bot" }).click();
-  const sleeperNext = await page.locator(".vcot.sel").getAttribute("data-bot");
-  if (!sleeperNext || sleeperNext === sleeper) throw new Error("sleeping A did not move");
-  await page.keyboard.press("b");
-  await page.locator(".bp").waitFor({ timeout: 15000 });
-  await page.locator(".bp-back").click();
-  await page.locator(".v-t", { hasText: "WORKING" }).waitFor({ timeout: 15000 });
-  await page.keyboard.press("c");
-  await page.locator(".v-k", { hasText: "Friends" }).click();
+  if ((await hintText(page)) !== `Enter or click: open ${sleeper}`) throw new Error(await hintText(page));
+  await page.keyboard.press("ArrowRight");
+  if ((await page.locator(".vcot.sel").getAttribute("data-bot")) !== sleeper) throw new Error("ArrowRight moved Sleeping");
+  await page.keyboard.press("ArrowDown");
+  if ((await page.locator(".vcot.sel").getAttribute("data-bot")) === sleeper) throw new Error("ArrowDown stayed put");
+  await page.keyboard.press("Escape");
+  await page.locator(".vtl").first().waitFor({ timeout: 15000 });
+
+  await page.locator('.v-dots button[data-dot="friends"]').click();
   await page.locator(".v-t", { hasText: "FRIENDS" }).waitFor({ timeout: 15000 });
-  expectFooter(await footerLabels(page), { B: "Go to Connect GitHub", C: "Settings" });
-  const locked = await page.locator(".v-t").innerText();
-  await page.keyboard.press("a");
-  await page.locator(".hit[data-act=next]").click();
-  if ((await page.locator(".v-t").innerText()) !== locked) throw new Error("hidden A left Friends");
-  await page.locator(".hit[data-act=page]").click();
-  await page.locator(".v-t", { hasText: "SETTINGS" }).waitFor({ timeout: 15000 });
-  const shellNow = (await page.locator("#shell").getAttribute("data-shell")) ?? "lemon-pop";
-  const shellNext = { "lemon-pop": "Smoke", smoke: "Pearl", bubble: "Lemon Pop" };
-  expectFooter(await footerLabels(page), { A: "Next row", B: `Next shell: ${shellNext[shellNow] ?? "Smoke"}`, C: "Main" });
-  await page.locator(".v-k", { hasText: "Next shell" }).click();
-  const turned = await page.locator("#shell").getAttribute("data-shell");
-  if (!turned || turned === shellNow) throw new Error("B did not change the shell");
-  if (hint(await footerLabels(page), "B") !== `Next shell: ${shellNext[turned] ?? ""}`) {
-    throw new Error(JSON.stringify(await footerLabels(page)));
-  }
-  await page.keyboard.press("b");
-  await page.keyboard.press("b");
-  await page.locator(`#shell[data-shell="${shellNow}"]`).waitFor({ timeout: 15000 });
-  await page.keyboard.press("a");
-  if (hint(await footerLabels(page), "B") !== "Next character") throw new Error(JSON.stringify(await footerLabels(page)));
-  const character = (await page.locator(".vcr.sel .cvn").innerText()).trim();
-  await page.locator(".v-k", { hasText: "Next character" }).click();
-  if ((await page.locator(".vcr.sel .cvn").innerText()).trim() === character) throw new Error("B did not change the character");
+  if (!(await page.locator(".lcd").innerText()).includes("Friends is locked")) throw new Error("Friends copy changed");
+  if ((await hintText(page)) !== "Enter or click: go to Connect GitHub") throw new Error(await hintText(page));
+  await page.keyboard.press("Enter");
+  await page.locator(".ghb.sel").waitFor({ timeout: 15000 });
+  await page.keyboard.press("Enter");
+  await page.locator("div.soon", { hasText: "Friends are coming soon. You'll sign in with GitHub here." }).waitFor({ timeout: 15000 });
+  if (await hintText(page)) throw new Error("the GitHub note has a hint");
+  await page.keyboard.press("Backspace");
+  await page.locator(".ghb.sel").waitFor({ timeout: 15000 });
   await page.keyboard.press("ArrowLeft");
-  if ((await page.locator(".vcr.sel .cvn").innerText()).trim() !== character) throw new Error("character was not restored");
-  for (let i = 0; i < 20 && hint(await footerLabels(page), "B") !== "Connect GitHub"; i++) await page.keyboard.press("a");
-  if (hint(await footerLabels(page), "B") !== "Connect GitHub") throw new Error("GitHub row did not select");
-  await page.keyboard.press("b");
-  await page.locator(".lcd", { hasText: "Friends stays locked" }).waitFor({ timeout: 15000 });
-  await page.keyboard.press("a");
-  if (hint(await footerLabels(page), "B") !== "Open Advanced") throw new Error(JSON.stringify(await footerLabels(page)));
-  await page.locator(".hit[data-act=open]").click();
+  if (!(await page.locator(".ghb.sel").count())) throw new Error("ArrowLeft left Connect GitHub");
+
+  for (let i = 0; i < 12 && !(await page.locator(".vtiles.sel").count()); i++) await page.keyboard.press("ArrowUp");
+  if (!(await page.locator(".vtiles.sel").count())) throw new Error("Up did not reach the shell row");
+  const shellNow = await page.locator("#shell").getAttribute("data-shell");
+  if (!(await hintText(page)).toLowerCase().startsWith("enter or click: next shell")) throw new Error(await hintText(page));
+  await page.keyboard.press("ArrowRight");
+  const turned = await page.locator("#shell").getAttribute("data-shell");
+  if (!turned || turned === shellNow) throw new Error("ArrowRight did not change the shell");
+  await page.keyboard.press("ArrowLeft");
+  await page.locator(`#shell[data-shell="${shellNow}"]`).waitFor({ timeout: 15000 });
+  await page.keyboard.press("ArrowDown");
+  if (!(await page.locator(".sizes.sel").count())) throw new Error("Down did not reach Size");
+  if (!(await hintText(page)).toLowerCase().includes("next size")) throw new Error(await hintText(page));
+  await page.locator(".sz", { hasText: "Medium" }).click();
+  await waitWindow(ctx.instance, (win) => win.scale === 1.5 && !win.screen);
+  await page.keyboard.press("Control+0");
+  await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400);
+  await page.keyboard.press("Control+Equal");
+  await waitWindow(ctx.instance, (win) => win.scale === 1.5);
+  await page.keyboard.press("Control+Minus");
+  await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400);
+  await page.keyboard.press("ArrowDown");
+  const character = (await page.locator(".vcr.sel .cvn").innerText()).trim();
+  await page.keyboard.press("Enter");
+  if ((await page.locator(".vcr.sel .cvn").innerText()).trim() === character) throw new Error("Enter did not change the character");
+  await page.keyboard.press("ArrowLeft");
+  if ((await page.locator(".vcr.sel .cvn").innerText()).trim() !== character) throw new Error("ArrowLeft did not restore the character");
+  for (let i = 0; i < 12 && !(await page.locator(".adv.sel").count()); i++) await page.keyboard.press("ArrowDown");
+  if (!(await page.locator(".adv.sel").count())) throw new Error("Down did not reach Advanced");
+  if (!(await hintText(page)).toLowerCase().includes("open advanced")) throw new Error(await hintText(page));
+  await page.keyboard.press("Enter");
   await page.locator("#advanced #servers").waitFor({ timeout: 15000 });
   await closeAdvanced(page);
-  await page.keyboard.press("c");
+  await page.locator(".hit[data-act=back]").click();
   await page.locator(".vtl").first().waitFor({ timeout: 15000 });
+
+  await page.locator(".hit[data-act=page]").click();
+  await page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
+  await page.locator(".hit[data-act=page]").click();
+  await page.locator(".v-t", { hasText: "FRIENDS" }).waitFor({ timeout: 15000 });
+  await page.locator(".hit[data-act=page]").click();
+  await page.locator(".v-t", { hasText: "SETTINGS" }).waitFor({ timeout: 15000 });
+  await page.locator(".hit[data-act=page]").click();
+  await page.locator(".vtl").first().waitFor({ timeout: 15000 });
+  await page.locator(".hit[data-act=home]").click();
+  if ((await page.locator("#app").getAttribute("class") ?? "").includes("bot")) throw new Error("HOME left Main");
 
   async function cast(count) {
     const res = await fetch(`${ctx.instance.serverUrl}/cast`, {
@@ -2148,65 +2184,29 @@ async function checkDeviceKeys(ctx) {
     await sleep(400);
   }
   try {
-    await cast(1);
-    await reachMain(page);
-    await page.locator(".vtl").waitFor({ timeout: 15000 });
-    if ((await page.locator(".vtl").count()) !== 1) throw new Error("cast 1 did not leave one tile");
-    const only = await page.locator(".vtl").getAttribute("data-bot");
-    expectFooter(await footerLabels(page), { B: `Open ${only}`, C: "Sleeping" });
-    await page.keyboard.press("a");
-    await page.locator(".hit[data-act=next]").click();
-    if (await page.locator(".bp").count()) throw new Error("hidden A opened the only bot");
-    await page.keyboard.press("b");
-    await page.locator(".bp").waitFor({ timeout: 15000 });
-    const alone = await footerLabels(page);
-    if (!hint(alone, "B").endsWith(" log") || hint(alone, "C") !== "Sleeping") {
-      throw new Error(`solo bot footer ${JSON.stringify(alone)}`);
-    }
-    await page.keyboard.press("a");
-    await page.locator(".hit[data-act=next]").click();
-    if (!(await page.locator(".bp").count())) throw new Error("A left the only bot");
-    await page.locator(".bp-back").click();
-    await page.locator(".vtl").waitFor({ timeout: 15000 });
-
-    await cast(0);
-    await page.locator(".vemp").waitFor({ timeout: 15000 });
-    expectFooter(await footerLabels(page), { C: "See who is sleeping" });
-    await page.keyboard.press("a");
-    await page.keyboard.press("b");
-    await page.locator(".hit[data-act=next]").click();
-    await page.locator(".hit[data-act=open]").click();
-    if (await page.locator(".bp").count()) throw new Error("hidden A or B opened a bot");
-    if (!(await page.locator(".lcd").innerText()).includes("No bots working right now")) throw new Error("empty main lost its copy");
-    await page.locator(".v-k", { hasText: "See who is sleeping" }).click();
-    await page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
-    await reachMain(page);
-
     await cast(12);
     await reachMain(page);
     await page.locator(".vtl").first().waitFor({ timeout: 15000 });
-    const pageOne = await page.locator(".vtl.sel").getAttribute("data-bot");
-    const paged = await footerLabels(page);
-    if (hint(paged, "A") !== "Next page (2/2)" || !hint(paged, "B").startsWith("Open ") || hint(paged, "C") !== "Sleeping") {
-      throw new Error(`paged footer ${JSON.stringify(paged)}`);
-    }
-    await page.keyboard.press("a");
-    await page.waitForFunction(() => (document.querySelector(".lcd")?.textContent ?? "").includes("2/2"));
-    const pageTwo = await page.locator(".vtl.sel").getAttribute("data-bot");
-    const firstTile = await page.locator(".vtl").first().getAttribute("data-bot");
-    if (!pageTwo || pageTwo === pageOne || pageTwo !== firstTile) throw new Error(`page selection ${pageOne} -> ${pageTwo} first ${firstTile}`);
-    await page.locator(".v-k", { hasText: "Next page" }).click();
-    if (!(await page.locator(".lcd").innerText()).includes("1/2")) throw new Error("footer A did not turn back");
-    await page.keyboard.press("b");
-    await page.locator(".bp").waitFor({ timeout: 15000 });
-    await page.locator(".bp-back").click();
-    await page.locator(".vtl").first().waitFor({ timeout: 15000 });
+    if (!(await page.locator(".lcd").innerText()).includes("1/2")) throw new Error("grid pager missing");
+    await page.locator(".hit[data-act=page]").click();
+    if (!(await page.locator(".lcd").innerText()).includes("2/2")) throw new Error("Next page skipped the second sheet");
+    await page.locator(".hit[data-act=page]").click();
+    await page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
+    await cast(0);
+    await page.locator(".hit[data-act=home]").click();
+    await page.locator(".vemp").waitFor({ timeout: 15000 });
+    if (await hintText(page)) throw new Error(`empty hint ${await hintText(page)}`);
+    await page.keyboard.press("Enter");
+    if (!(await page.locator(".lcd").innerText()).includes("No bots working right now")) throw new Error("Enter left the empty page");
+    await page.locator(".hit[data-act=page]").click();
+    await page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
   } finally {
     await fetch(`${ctx.instance.serverUrl}/cast`, { method: "DELETE" });
     await sleep(400);
+    await page.keyboard.press("Control+0").catch(() => {});
     await reachMain(page).catch(() => {});
   }
-  return "every A/B/C row matches its footer, its key, and its button";
+  return "Back, Home, Next page, arrows, Enter, Esc, and size on every page";
 }
 
 async function checkDeviceLog(ctx) {
@@ -2216,29 +2216,22 @@ async function checkDeviceLog(ctx) {
     await reachMain(page);
     await page.locator("[data-bot='Career Agent']").click();
     await page.locator(".bp").waitFor({ timeout: 15000 });
-    const open = await footerLabels(page);
-    if (hint(open, "B") !== "Open Career Agent log" || hint(open, "C") !== "Sleeping" || !hint(open, "A").startsWith("Next: ")) {
-      throw new Error(`career footer ${JSON.stringify(open)}`);
-    }
-    await page.locator(".v-k", { hasText: "Open Career Agent log" }).click();
+    const open = await hintText(page);
+    if (open !== "Enter or click: open Career Agent log") throw new Error(open);
+    await page.keyboard.press("Enter");
     await page.locator(".v-t", { hasText: "LOG" }).waitFor({ timeout: 15000 });
-    const career = await footerLabels(page);
-    if (hint(career, "A") || hint(career, "B") !== "Back to Career Agent" || hint(career, "C") !== "Sleeping") {
-      throw new Error(`career log footer ${JSON.stringify(career)}`);
-    }
-    const dot = await page.locator(".v-dots i").first().evaluate((el) => el.classList.contains("on"));
-    if (!dot) throw new Error("the log left the Main dot");
-    await page.locator(".v-k", { hasText: "Back to Career Agent" }).click();
+    if (await hintText(page)) throw new Error(`career log hint ${await hintText(page)}`);
+    const dot = await page.locator(".v-dots button.on").first().getAttribute("data-dot");
+    if (dot !== "main") throw new Error("the log left the Main dot");
+    await page.locator(".hit[data-act=back]").click();
     await page.locator(".bp").waitFor({ timeout: 15000 });
+    await page.locator(".hr", { hasText: "drafter" }).hover();
+    if ((await hintText(page)) !== "Enter or click: open drafter log") throw new Error(await hintText(page));
     await page.locator(".hr", { hasText: "drafter" }).click();
-    if (hint(await footerLabels(page), "B") !== "Open drafter log") throw new Error(JSON.stringify(await footerLabels(page)));
-    await page.keyboard.press("b");
     await page.locator(".lg-of", { hasText: "Career Agent" }).waitFor({ timeout: 15000 });
-    if (hint(await footerLabels(page), "A") || hint(await footerLabels(page), "B") !== "Back to Career Agent") {
-      throw new Error(JSON.stringify(await footerLabels(page)));
-    }
-    await page.keyboard.press("c");
-    await page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
+    if (await hintText(page)) throw new Error(await hintText(page));
+    await page.locator(".hit[data-act=home]").click();
+    await page.locator(".vtl").first().waitFor({ timeout: 15000 });
     await reachMain(page);
 
     await page.locator("[data-bot='Dyson Swarm']").click();
@@ -2255,9 +2248,8 @@ async function checkDeviceLog(ctx) {
     const first = await page.locator(".lcd").innerText();
     if (/exec_|apply_patch|tool_result|session_start|1200 tokens|box\.local|spawn_agent/.test(first)) throw new Error(`raw kind on the log: ${first}`);
     if (/\b0m ago\b/.test(first) || !first.includes("just now")) throw new Error("log time column is wrong");
-    if (hint(await footerLabels(page), "A") !== "Next page (2/2)" || hint(await footerLabels(page), "B") !== "Back to Dyson Swarm") {
-      throw new Error(JSON.stringify(await footerLabels(page)));
-    }
+    if (await hintText(page)) throw new Error(`dyson log hint ${await hintText(page)}`);
+    if (!(await page.locator(".v-pg").innerText()).includes("1/2")) throw new Error("log pager missing");
     await page.locator(".pg[data-log='1']").click();
     await page.waitForFunction(() => (document.querySelector(".v-pg")?.textContent ?? "").includes("2/2"));
     const older = await page.locator(".lcd").innerText();
@@ -2265,9 +2257,12 @@ async function checkDeviceLog(ctx) {
     const clipped = `Wrote ${longNote.slice(0, 80)}`;
     if (!older.includes(clipped) || older.includes(longNote)) throw new Error("log text was not capped at 80 characters");
     if (/w{8,}/.test(older)) throw new Error("filler line was shown");
-    if (hint(await footerLabels(page), "A") !== "Next page (1/2)") throw new Error(hint(await footerLabels(page), "A"));
-    await page.keyboard.press("a");
-    if (!(await page.locator(".v-pg").innerText()).includes("1/2")) throw new Error("A did not wrap the log");
+    await page.keyboard.press("ArrowUp");
+    if (!(await page.locator(".v-pg").innerText()).includes("1/2")) throw new Error("ArrowUp did not turn the log back");
+    await page.keyboard.press("ArrowDown");
+    if (!(await page.locator(".v-pg").innerText()).includes("2/2")) throw new Error("ArrowDown did not turn the log");
+    await page.keyboard.press("ArrowDown");
+    if (!(await page.locator(".v-pg").innerText()).includes("2/2")) throw new Error("ArrowDown wrapped the log");
 
     const box = await page.locator(".lcd").boundingBox();
     if (!box) throw new Error("no LCD");
@@ -2276,7 +2271,8 @@ async function checkDeviceLog(ctx) {
     await page.locator(".lg-row").nth(14).waitFor({ timeout: 15000 });
     if ((await page.locator(".lg-row").count()) !== 15) throw new Error(`screen log showed ${await page.locator(".lg-row").count()} rows`);
     if (await page.locator(".v-pg").count()) throw new Error("screen-only log has a pager");
-    if (hint(await footerLabels(page), "A")) throw new Error("screen-only log showed A");
+    if (await hintText(page)) throw new Error("screen-only log showed a hint");
+    if (await page.locator(".v-k, .bp-back, .nav-back").count()) throw new Error("an old key or back control is on screen");
   } finally {
     await resetWindow(ctx);
   }
@@ -2284,19 +2280,19 @@ async function checkDeviceLog(ctx) {
   await page.locator(".hit[data-act=page]").click();
   await page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
   await page.locator("[data-bot='Music Makers']").click();
-  await page.keyboard.press("b");
+  await page.keyboard.press("Enter");
   const music = await page.locator(".lcd").innerText();
-  if (!music.includes("Finished ·") || hint(await footerLabels(page), "B") !== "Back to Music Makers") throw new Error(music);
-  await page.keyboard.press("b");
-  await page.locator(".bp-back").click();
+  if (!music.includes("Finished ·") || (await hintText(page))) throw new Error(music);
+  await page.keyboard.press("Escape");
+  await page.locator(".hit[data-act=back]").click();
   await page.locator(".hit[data-act=page]").click();
   await page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
   await page.locator("[data-bot='Night Owl']").click();
-  await page.keyboard.press("b");
+  await page.keyboard.press("Enter");
   const owl = await page.locator(".lcd").innerText();
-  if (!owl.includes("Starting up…") || hint(await footerLabels(page), "A")) throw new Error(owl);
-  await page.keyboard.press("c");
-  await page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
+  if (!owl.includes("Starting up…") || (await hintText(page))) throw new Error(owl);
+  await page.locator(".hit[data-act=home]").click();
+  await page.locator(".vtl").first().waitFor({ timeout: 15000 });
 
   await reachMain(page);
   await page.locator("[data-bot='SMB Outreach']").click();
@@ -2323,41 +2319,31 @@ async function checkDeviceLog(ctx) {
         const tiles = [...document.querySelectorAll(".vtl")];
         return tiles.length === 1 && (tiles[0].textContent ?? "").includes(word);
       }, marker, { timeout: 15000 });
-      if (hint(await footerLabels(page), "A")) throw new Error(`${attention} main showed A for the only working bot`);
+      if ((await hintText(page)) !== "Enter or click: open Kardashev Clock") throw new Error(await hintText(page));
+      if (await page.locator(".v-k, .bp-back, .nav-back").count()) throw new Error("an old control is on the grid");
       await page.locator("[data-bot='Kardashev Clock']").click();
       await page.locator(".bp").waitFor({ timeout: 15000 });
-      const opened = await footerLabels(page);
-      if (hint(opened, "A") !== "Next: scout" || hint(opened, "B") !== "Open Kardashev Clock log" || hint(opened, "C") !== "Sleeping") {
-        throw new Error(`${attention} header footer ${JSON.stringify(opened)}`);
-      }
-      await assertHintFits(page, "C", "Sleeping");
-      const covered = await page.evaluate(() => {
-        const b = [...document.querySelectorAll(".v-k")].find((el) => (el.querySelector(".kc")?.textContent ?? "").trim() === "B");
-        const c = [...document.querySelectorAll(".v-k")].find((el) => (el.querySelector(".kc")?.textContent ?? "").trim() === "C");
-        const name = b?.querySelector(".kname")?.getBoundingClientRect();
-        const cbox = c?.getBoundingClientRect();
-        if (name && cbox && name.right > cbox.left + 0.5) return "B name covers the C hint";
-        return "";
-      });
-      if (covered) throw new Error(covered);
-      await page.locator(".hr", { hasText: "scout" }).click();
-      const stressed = await footerLabels(page);
-      if (hint(stressed, "A") || hint(stressed, "B") !== "Open scout log" || hint(stressed, "C") !== "Sleeping") {
-        throw new Error(`${attention} footer ${JSON.stringify(stressed)}`);
-      }
+      if ((await hintText(page)) !== "Enter or click: open Kardashev Clock log") throw new Error(await hintText(page));
+      await assertHintFits(page);
+      await page.locator(".hr", { hasText: "scout" }).hover();
+      if ((await hintText(page)) !== "Enter or click: open scout log") throw new Error(await hintText(page));
       const row = await page.locator(".hr.sel").getAttribute("data-row");
-      await page.keyboard.press("a");
-      await page.locator(".hit[data-act=next]").click();
-      if ((await page.locator(".hr.sel").getAttribute("data-row")) !== row) throw new Error("hidden A wrapped back to the same bot");
+      await page.keyboard.press("ArrowDown");
+      if ((await page.locator(".hr.sel").getAttribute("data-row")) !== row) throw new Error("ArrowDown wrapped the helpers");
       await assertBackClear(page);
-      await assertHintFits(page, "C", "Sleeping");
+      await assertHintFits(page);
       const helper = await page.locator(".hr", { hasText: "scout" }).evaluate((node) => {
         const activity = node.querySelector(".hl2");
         const word = node.querySelector(".hs-word");
         const dot = node.querySelector(".hs-dot");
-        if (!activity || !word || !dot) return { missing: true };
+        const name = node.querySelector(".hn");
+        if (!activity || !word || !dot || !name) return { missing: true };
         const wordStyle = getComputedStyle(word);
         const dotStyle = getComputedStyle(dot);
+        const row = node.getBoundingClientRect();
+        const nameBox = name.getBoundingClientRect();
+        const actBox = activity.getBoundingClientRect();
+        const status = (node.querySelector(".hs") ?? dot).getBoundingClientRect();
         return {
           text: (activity.textContent ?? "").trim(),
           clipped: activity.scrollWidth > activity.clientWidth + 1,
@@ -2365,6 +2351,9 @@ async function checkDeviceLog(ctx) {
           tight: node.classList.contains("tight"),
           wordHidden: wordStyle.display === "none",
           dotOn: dotStyle.display !== "none" && dot.getBoundingClientRect().width >= 5,
+          name: Math.round(nameBox.width),
+          gap: Math.round(actBox.left - nameBox.right),
+          inset: Math.round(row.right - status.right),
         };
       });
       if (helper.missing || helper.text !== "Writing the draft" || helper.clipped) {
@@ -2372,6 +2361,9 @@ async function checkDeviceLog(ctx) {
       }
       if (helper.font < 16) throw new Error(`status type shrunk to ${helper.font}`);
       if (helper.tight && !(helper.wordHidden && helper.dotOn)) throw new Error(`tight row kept the status word ${JSON.stringify(helper)}`);
+      if (helper.name < 60 || helper.name > 68) throw new Error(`name column ${helper.name}`);
+      if (helper.gap < 6 || helper.gap > 12) throw new Error(`name gap ${helper.gap}`);
+      if (helper.inset < 4 || helper.inset > 10) throw new Error(`status inset ${helper.inset}`);
       const badge = attention === "error" ? ".alert.err" : ".alert.ask";
       if (!(await page.locator(`.bp-h ${badge}`).count())) throw new Error(`${attention} badge missing`);
       if (attention === "error") {
@@ -2430,56 +2422,74 @@ async function checkDeviceLog(ctx) {
 }
 
 async function assertBackClear(page) {
-  const hit = await page.evaluate(() => {
-    const backEl = document.querySelector(".bp-back");
-    if (!backEl) return ["missing back"];
-    const back = backEl.getBoundingClientRect();
-    if (back.width < 40 || back.height < 14) return [`back box ${Math.round(back.width)}x${Math.round(back.height)}`];
-    const text = (backEl.textContent ?? "").replace(/\s+/g, " ").trim();
-    if (text !== "◂ Main") return [`back text ${text}`];
-    const bad = [];
-    for (const el of document.querySelectorAll("#app *")) {
-      if (el === backEl || backEl.contains(el) || el.contains(backEl)) continue;
-      if (el.classList.contains("scan")) continue;
-      const box = el.getBoundingClientRect();
-      if (box.width < 1 || box.height < 1) continue;
-      const overlap = box.left < back.right - 0.5 && box.right > back.left + 0.5 && box.top < back.bottom - 0.5 && box.bottom > back.top + 0.5;
-      if (overlap) bad.push(String(el.className || el.tagName).slice(0, 80));
-    }
-    return bad;
-  });
-  if (hit.length) throw new Error(`back control overlapped: ${hit.join(", ")}`);
+  if (await page.locator(".bp-back, .nav-back, .nav-home").count()) {
+    throw new Error("the LCD still has a back or home control");
+  }
 }
 
-async function assertHintFits(page, key, label) {
-  const problem = await page.evaluate(({ key, label }) => {
-    const button = [...document.querySelectorAll(".v-k")].find((el) => (el.querySelector(".kc")?.textContent ?? "").trim() === key);
-    if (!button) return `missing ${key}`;
-    const kn = button.querySelector(".kn");
-    const text = (kn?.textContent ?? "").replace(/\s+/g, " ").trim();
-    if (text !== label) return `${key} text ${text}`;
+async function assertHintFits(page) {
+  const problem = await page.evaluate(() => {
+    const hint = document.querySelector(".hint");
+    if (!hint) return "missing hint";
     const lcd = document.querySelector(".lcd")?.getBoundingClientRect();
-    const box = button.getBoundingClientRect();
+    const box = hint.getBoundingClientRect();
     if (!lcd) return "no lcd";
-    if (box.left < lcd.left - 0.5 || box.right > lcd.right + 0.5 || box.bottom > lcd.bottom + 0.5) {
-      return `${key} outside the LCD`;
-    }
-    const style = getComputedStyle(kn);
-    if (parseFloat(style.fontSize) < 16) return `${key} type ${style.fontSize}`;
-    if (key === "C" && kn.scrollWidth > kn.clientWidth + 1) return `C truncated ${kn.scrollWidth}>${kn.clientWidth}`;
-    if (key === "A") {
-      const prefix = button.querySelector(".kp");
-      if (!prefix || (prefix.textContent ?? "") !== "Next: ") return `A prefix ${prefix?.textContent ?? ""}`;
-      const pre = prefix.getBoundingClientRect();
-      if (pre.right > lcd.right + 0.5 || pre.width < 24) return "Next: was clipped";
-      const c = [...document.querySelectorAll(".v-k")].find((el) => (el.querySelector(".kc")?.textContent ?? "").trim() === "C");
-      const name = button.querySelector(".kname")?.getBoundingClientRect();
-      const cbox = c?.getBoundingClientRect();
-      if (name && cbox && name.right > cbox.left + 0.5) return "A name covers the C hint";
-    }
+    if (box.left < lcd.left - 0.5 || box.right > lcd.right + 0.5 || box.bottom > lcd.bottom + 0.5) return "hint outside the LCD";
+    const style = getComputedStyle(hint);
+    if (parseFloat(style.fontSize) < 16) return `hint type ${style.fontSize}`;
+    if (hint.scrollWidth > hint.clientWidth + 1 && (hint.textContent ?? "").length < 36) return `hint truncated ${hint.textContent}`;
     return "";
-  }, { key, label });
+  });
   if (problem) throw new Error(problem);
+}
+
+async function checkDeviceStall(ctx) {
+  await reachMain(ctx.page);
+  try {
+    const stalled = await fetch(`${ctx.instance.bridgeUrl}/invoke/stall_feed`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ on: true }),
+    });
+    if (!stalled.ok) throw new Error(`stall ${stalled.status}`);
+    await ctx.page.locator(".v-t", { hasText: "CONNECTING" }).waitFor({ timeout: 15000 });
+    const early = await ctx.page.locator(".lcd").innerText();
+    if (!early.includes("Connecting") || early.includes("Tailscale")) throw new Error(early);
+    await sleep(10300);
+    const later = await ctx.page.locator(".lcd").innerText();
+    if (!later.includes("Connecting")) throw new Error(later);
+    if (!later.includes("Can't reach your server. Is Tailscale on?")) throw new Error(later);
+    await ctx.page.locator("button", { hasText: "Settings" }).waitFor();
+    await ctx.page.locator("button", { hasText: "Advanced" }).waitFor();
+  } finally {
+    await fetch(`${ctx.instance.bridgeUrl}/invoke/stall_feed`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ on: false }),
+    }).catch(() => {});
+  }
+  await ctx.page.locator(".v-t", { hasText: "WORKING" }).waitFor({ timeout: 15000 });
+  return "Connecting stays, then the Tailscale hint";
+}
+
+async function checkDeviceReconnect(ctx) {
+  await ctx.page.locator(".v-t", { hasText: "WORKING" }).waitFor({ timeout: 15000 });
+  const dropped = await fetch(`${ctx.instance.bridgeUrl}/invoke/drop_feed`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  if (!dropped.ok) throw new Error(`drop ${dropped.status}`);
+  await ctx.page.locator("[data-k=re]", { hasText: "reconnecting…" }).waitFor({ timeout: 5000 });
+  const lcd = await ctx.page.locator(".lcd").innerText();
+  const host = new URL(ctx.instance.serverUrl).host;
+  if (!lcd.includes("Career") && !lcd.includes("Dyson") && !lcd.includes("Redwood")) throw new Error(lcd);
+  if (lcd.includes(host) || /https?:/i.test(lcd) || lcd.toLowerCase().includes("timed out") || lcd.includes("error sending")) {
+    throw new Error(lcd);
+  }
+  await ctx.page.locator("[data-k=re]").waitFor({ state: "hidden", timeout: 8000 });
+  await ctx.page.locator(".v-t", { hasText: "WORKING" }).waitFor({ timeout: 8000 });
+  return "a blip kept the last screen and said reconnecting…";
 }
 
 async function checkDevicePause(ctx) {
@@ -2572,6 +2582,8 @@ const CHECKS = [
   { feature: "device", id: "device-layout", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceLayout },
   { feature: "device", id: "device-keys", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceKeys },
   { feature: "device", id: "device-log", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceLog },
+  { feature: "device", id: "device-stall", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceStall },
+  { feature: "device", id: "device-reconnect", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceReconnect },
 ];
 
 const USAGE = `usage:

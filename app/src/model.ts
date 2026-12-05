@@ -19,6 +19,8 @@ export interface FeedSnapshot {
   error: string | null;
   retry_at_ms: number | null;
   summary: Summary | null;
+  /** Set while a drop is inside the quiet window, so the last screen stays up. */
+  reconnecting?: boolean;
 }
 
 /** Mirrors `config::Config` in src-tauri/src/config.rs. */

@@ -515,6 +515,7 @@ dependencies = [
  "tauri-nspanel",
  "tauri-plugin-autostart",
  "tauri-plugin-notification",
+ "tauri-runtime",
  "tokio",
  "url",
 ]

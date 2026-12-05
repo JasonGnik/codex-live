@@ -225,6 +225,50 @@ impl WindowChrome {
         }
     }
 
+    /// A live resize. `changed` means the saved scale moved. `snap` is the size to
+    /// apply once the drag has settled, so `set_size` does not cancel the drag.
+    pub fn note_resize(&mut self, logical_w: f64, logical_h: f64) -> (bool, Option<Frame>) {
+        if self.placement == Placement::Collapsed {
+            let frame = Placement::Collapsed.frame();
+            let off = (logical_w - frame.width as f64).abs() > 1.0
+                || (logical_h - frame.height as f64).abs() > 1.0;
+            return (false, if off { Some(frame) } else { None });
+        }
+        if !logical_w.is_finite() || !logical_h.is_finite() || logical_w < 40.0 {
+            return (false, None);
+        }
+        if self.screen {
+            let scale = clamp_scale(logical_w / SCREEN_W, true);
+            let changed = (self.screen_scale - scale).abs() > 0.001;
+            self.screen_scale = scale;
+            let width = (SCREEN_W * scale).round();
+            let height = logical_h.clamp(72.0, 1200.0).round();
+            let snap = if (logical_w - width).abs() > 0.5 {
+                Some(Frame {
+                    width: width as u32,
+                    height: height as u32,
+                })
+            } else {
+                None
+            };
+            return (changed, snap);
+        }
+        let scale = clamp_scale(logical_w / SHELL_W, false);
+        let changed = (self.scale - scale).abs() > 0.001;
+        self.scale = scale;
+        let width = (SHELL_W * scale).round();
+        let height = (SHELL_H * scale).round();
+        let snap = if (logical_w - width).abs() > 0.5 || (logical_h - height).abs() > 0.5 {
+            Some(Frame {
+                width: width as u32,
+                height: height as u32,
+            })
+        } else {
+            None
+        };
+        (changed, snap)
+    }
+
     /// Remember a top-left in logical pixels. Returns whether it changed.
     pub fn note_position(&mut self, x: i32, y: i32) -> bool {
         let next = (Some(x), Some(y));
@@ -389,6 +433,50 @@ mod tests {
             }
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resize_keeps_ratio_and_bounds() {
+        let mut chrome = WindowChrome::default();
+        let (changed, snap) = chrome.note_resize(460.0, 560.0);
+        assert!(changed);
+        assert_eq!(chrome.scale, 1.15);
+        assert_eq!(
+            snap,
+            Some(Frame {
+                width: 460,
+                height: 575
+            })
+        );
+        let (again, _) = chrome.note_resize(460.0, 575.0);
+        assert!(!again);
+        chrome.note_resize(900.0, 2000.0);
+        assert_eq!(chrome.scale, 2.0);
+        assert_eq!(chrome.frame().width, 800);
+        assert_eq!(chrome.frame().height, 1000);
+        chrome.note_resize(100.0, 100.0);
+        assert_eq!(chrome.scale, 1.0);
+        chrome.placement = Placement::Collapsed;
+        let (changed, snap) = chrome.note_resize(200.0, 200.0);
+        assert!(!changed);
+        assert_eq!(chrome.scale, 1.0);
+        assert_eq!(
+            snap,
+            Some(Frame {
+                width: 84,
+                height: 100
+            })
+        );
+        chrome.placement = Placement::Expanded;
+        chrome.screen = true;
+        chrome.screen_scale = 1.0;
+        let (changed, snap) = chrome.note_resize(500.0, 640.0);
+        assert!(changed);
+        assert_eq!(chrome.screen_scale, 1.58);
+        assert_eq!(snap.unwrap().height, 640);
+        let (_, none) = chrome.note_resize(0.0, 0.0);
+        assert!(none.is_none());
+        assert_eq!(chrome.screen_scale, 1.58);
     }
 
     #[test]
