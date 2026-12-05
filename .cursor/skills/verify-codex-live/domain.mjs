@@ -30,7 +30,7 @@
  * @property {string} repo
  */
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 /** Pinned clock the committed samples were generated with. */
 export const NOW_MS = 1_796_421_000_000;
@@ -60,6 +60,7 @@ export const TOKEN_KEYS = [
   "context_window",
   "last_turn_input",
   "source",
+  "new_tokens",
 ];
 
 export const PROCESS_KEYS = ["provider", "pid", "cwd", "elapsed_secs"];

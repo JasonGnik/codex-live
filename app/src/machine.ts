@@ -1,7 +1,7 @@
 // One table drives both the footer and the buttons.
 // A hint is shown only when its action exists. Pressing a hidden key does nothing.
-// C order is Main, Sleeping, Friends, Settings. The bot page sits under Main:
-// C from a bot goes to Sleeping, and the dots stay on Main.
+// C order is Main, Sleeping, Friends, Settings. The bot page sits under Main.
+// The activity log sits under the bot page. It is not a C stop, and the dots stay on Main.
 
 import { gridFor, pageCount, sheetOf } from "./layout";
 
@@ -13,6 +13,12 @@ export interface Device {
   page: Page;
   index: number;
   drill: string | null;
+  /** Which row is selected on the bot page. 0 is the main agent. */
+  row: number;
+  /** Agent whose log is open. Null on every other screen. */
+  log: string | null;
+  /** Zero-based page of that log. Screen-only stays on 0. */
+  logPage: number;
 }
 
 export type Input = "next" | "open" | "page" | "home";
@@ -32,6 +38,14 @@ export interface ActionContext {
   githubIndex: number;
   /** True when Main has 10 or more working bots. */
   paged: boolean;
+  /** Lead id, then the helpers A can reach. Empty off the bot page. */
+  rows: string[];
+  /** The name a hint may print for a bot-page row. */
+  rowName: (id: string) => string;
+  /** The bot the log belongs to. Back names this, including from a helper. */
+  botName: string;
+  /** Pages in the open log. 1 hides A, including the screen-only log. */
+  logPages: number;
 }
 
 export interface Action {
@@ -52,7 +66,11 @@ export interface Step {
 const noop = (device: Device): Step => ({ device, edit: null, advanced: false, github: false });
 
 export function device(): Device {
-  return { page: "main", index: 0, drill: null };
+  return freshDevice("main", 0);
+}
+
+function freshDevice(page: Page, index: number): Device {
+  return { page, index, drill: null, row: 0, log: null, logPage: 0 };
 }
 
 function wrap(index: number, count: number): number {
@@ -66,11 +84,12 @@ function name(ctx: ActionContext, id: string | undefined): string {
 }
 
 function go(_device: Device, page: Page, index = 0): Step {
-  return { device: { page, index, drill: null }, edit: null, advanced: false, github: false };
+  return { device: freshDevice(page, index), edit: null, advanced: false, github: false };
 }
 
 /** The actions a press can take right now. The footer prints this list and nothing else. */
 export function actions(device: Device, ctx: ActionContext): Action[] {
+  if (device.log) return logActions(device, ctx);
   if (device.drill) return botActions(device, ctx);
   if (device.page === "sleeping") return sleepingActions(device, ctx);
   if (device.page === "friends") return friendsActions();
@@ -78,17 +97,17 @@ export function actions(device: Device, ctx: ActionContext): Action[] {
   return mainActions(device, ctx);
 }
 
-function botActions(device: Device, ctx: ActionContext): Action[] {
+function logActions(device: Device, ctx: ActionContext): Action[] {
+  const pages = Math.max(1, ctx.logPages);
   const out: Action[] = [];
-  const at = ctx.awake.indexOf(device.drill ?? "");
-  const nextId = ctx.awake.length > 1 ? ctx.awake[wrap((at < 0 ? -1 : at) + 1, ctx.awake.length)] : undefined;
-  if (nextId && nextId !== device.drill) {
+  if (pages > 1) {
+    const next = wrap(device.logPage + 1, pages);
     out.push({
       key: "A",
       input: "next",
-      label: `Next: ${name(ctx, nextId)}`,
+      label: `Next page (${next + 1}/${pages})`,
       apply: (current) => ({
-        device: { ...current, page: "main", drill: nextId, index: Math.max(0, ctx.awake.indexOf(nextId)) },
+        device: { ...current, logPage: wrap(current.logPage + 1, pages) },
         edit: null,
         advanced: false,
         github: false,
@@ -98,9 +117,55 @@ function botActions(device: Device, ctx: ActionContext): Action[] {
   out.push({
     key: "B",
     input: "open",
-    label: "Back to Main",
-    apply: (current) => ({ device: { ...current, page: "main", drill: null }, edit: null, advanced: false, github: false }),
+    label: `Back to ${ctx.botName || "Main"}`,
+    apply: (current) => ({
+      device: { ...current, log: null, logPage: 0 },
+      edit: null,
+      advanced: false,
+      github: false,
+    }),
   });
+  out.push({
+    key: "C",
+    input: "page",
+    label: "Sleeping",
+    apply: () => go(device, "sleeping"),
+  });
+  return out;
+}
+
+function botActions(device: Device, ctx: ActionContext): Action[] {
+  const rows = ctx.rows.length ? ctx.rows : device.drill ? [device.drill] : [];
+  const at = wrap(device.row, Math.max(rows.length, 1));
+  const selected = rows[at] ?? device.drill ?? "";
+  const out: Action[] = [];
+  if (rows.length > 1) {
+    const next = rows[wrap(at + 1, rows.length)];
+    out.push({
+      key: "A",
+      input: "next",
+      label: `Next: ${ctx.rowName(next) || "bot"}`,
+      apply: (current) => ({
+        device: { ...current, row: wrap(current.row + 1, rows.length) },
+        edit: null,
+        advanced: false,
+        github: false,
+      }),
+    });
+  }
+  if (selected) {
+    out.push({
+      key: "B",
+      input: "open",
+      label: `Open ${ctx.rowName(selected) || "bot"} log`,
+      apply: (current) => ({
+        device: { ...current, log: selected, logPage: 0 },
+        edit: null,
+        advanced: false,
+        github: false,
+      }),
+    });
+  }
   out.push({
     key: "C",
     input: "page",
@@ -148,7 +213,7 @@ function mainActions(device: Device, ctx: ActionContext): Action[] {
       input: "open",
       label: `Open ${name(ctx, selected)}`,
       apply: (current) => ({
-        device: { ...current, page: "main", drill: selected, index: Math.max(0, ctx.ids.indexOf(selected)) },
+        device: { ...current, page: "main", drill: selected, index: Math.max(0, ctx.ids.indexOf(selected)), row: 0, log: null, logPage: 0 },
         edit: null,
         advanced: false,
         github: false,
@@ -187,7 +252,7 @@ function sleepingActions(device: Device, ctx: ActionContext): Action[] {
       input: "open",
       label: `Open ${name(ctx, selected)}`,
       apply: (current) => ({
-        device: { ...current, drill: selected, index: Math.max(0, ctx.ids.indexOf(selected)) },
+        device: { ...current, drill: selected, index: Math.max(0, ctx.ids.indexOf(selected)), row: 0, log: null, logPage: 0 },
         edit: null,
         advanced: false,
         github: false,
@@ -210,7 +275,7 @@ function friendsActions(): Action[] {
       input: "open",
       label: "Go to Connect GitHub",
       apply: (_current, ctx) => ({
-        device: { page: "settings", index: Math.max(0, ctx.githubIndex), drill: null },
+        device: freshDevice("settings", Math.max(0, ctx.githubIndex)),
         edit: null,
         advanced: false,
         github: false,
@@ -220,7 +285,7 @@ function friendsActions(): Action[] {
       key: "C",
       input: "page",
       label: "Settings",
-      apply: () => go({ page: "friends", index: 0, drill: null }, "settings"),
+      apply: () => go(device(), "settings"),
     },
   ];
 }
@@ -273,7 +338,23 @@ export function holdOpen(device: Device): Step {
 }
 
 export function openBot(device: Device, id: string, index: number): Device {
-  return { ...device, drill: id, index };
+  return { ...device, drill: id, index, row: 0, log: null, logPage: 0 };
+}
+
+/** Select a bot-page row without opening it. */
+export function selectRow(device: Device, row: number): Device {
+  return { ...device, row, log: null, logPage: 0 };
+}
+
+/** Open the log for the row that is already selected. */
+export function openLog(device: Device, id: string): Device {
+  return { ...device, log: id, logPage: 0 };
+}
+
+/** Header pager on a log. Wraps. One page does not move. */
+export function turnLog(device: Device, dir: 1 | -1, pages: number): Device {
+  if (!device.log || pages <= 1) return device;
+  return { ...device, logPage: wrap(device.logPage + dir, pages) };
 }
 
 /** Left or right pager arrow. A is the right arrow when Main is paged. */

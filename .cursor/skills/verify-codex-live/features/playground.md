@@ -24,7 +24,7 @@ Preconditions:
 - The demo cast includes every state and the nicknames explorer, worker-1, and worker-2.
 
 - **States and sprites.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive playground`. The screen shows the tags WORKING, THINKING, and IDLE, and no DONE or ERROR lead tag. Every `svg.spr` has `viewBox` `0 0 12 12`. The classes on screen are `st-working`, `st-thinking`, `st-idle`, and `st-done`. `st-error` is not on this screen.
-- **Sub-agents.** The same drive finds explorer, worker-1, and worker-2 in `.sublab`, matching nicknames in `GET /summary`. The count under each name has no `$`.
+- **Sub-agents.** The same drive finds explorer, worker-1, and worker-2 in `.hr`, matching nicknames in `GET /summary`. The middle column is that helper's `plain_activity`, blank when the field is empty. The count under each name has no `$`.
 - **Weekly limit.** The energy line shows the percent left and the percent used, the reset formatted in America/Chicago with a `CT` suffix, and a countdown that matches the reset epoch. The lit pellets are the percent left divided by 10, rounded.
 - **Live update.** The footer text changes without a reload, the badge still reads LIVE, and the evidence gains `playground.png` and `playground.txt`.
 

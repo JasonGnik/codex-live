@@ -5,7 +5,7 @@ The server URL lives in the Advanced window, never on the LCD. Every URL is merg
 ## Sub-features
 
 - `settings-reject` keeps the editor open and shows the error for an empty list and for `ftp://files.example`.
-- `settings-quit` shows QUIT GROKAGATCHI. The drive does not press it.
+- `settings-quit` shows QUIT GROKAGATCHI on its own row under Save. The drive does not press it.
 - `settings-save` saves a trimmed, de-duplicated list. The LIVE badge names the first URL. The drive then restores the original list.
 
 ## How to get to it (user POV)

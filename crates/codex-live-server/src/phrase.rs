@@ -8,7 +8,7 @@
 //! that already passed [`redact::clean`].
 
 use crate::redact::clean;
-use codex_live_types::{AgentState, Attention, Provider, Step, StepStatus};
+use codex_live_types::{AgentState, Attention, LogEntry, LogKind, Provider, Step, StepStatus};
 use serde_json::Value;
 
 const LABEL_MAX: usize = 60;
@@ -379,6 +379,120 @@ fn object(input: &Value) -> Option<serde_json::Map<String, Value>> {
     }
 }
 
+const ACTIVITY_CAP: usize = 20;
+const ACTIVITY_TEXT: usize = 80;
+
+/// The lines the device is allowed to show. Anything without a vocabulary entry is dropped,
+/// including raw tool names, token dumps, and reasoning. Text is the short object (`feed.rs`,
+/// `cargo test`), never the sentence prefix and never more than 80 characters.
+pub fn activity_log(entries: Vec<LogEntry>) -> Vec<LogEntry> {
+    let mut out = Vec::new();
+    for entry in entries {
+        let Some((kind, text)) = map_activity(entry.kind, &entry.text) else {
+            continue;
+        };
+        let text = clip_chars(&text, ACTIVITY_TEXT);
+        if out
+            .last()
+            .is_some_and(|prev: &LogEntry| prev.kind == kind && prev.text == text)
+        {
+            continue;
+        }
+        out.push(LogEntry {
+            ts: entry.ts,
+            kind,
+            text,
+        });
+    }
+    if out.len() > ACTIVITY_CAP {
+        let drop = out.len() - ACTIVITY_CAP;
+        out.drain(0..drop);
+    }
+    out
+}
+
+fn map_activity(kind: LogKind, text: &str) -> Option<(LogKind, String)> {
+    match kind {
+        LogKind::Start
+        | LogKind::Read
+        | LogKind::Edit
+        | LogKind::Write
+        | LogKind::Run
+        | LogKind::Lint
+        | LogKind::Fix
+        | LogKind::Retry
+        | LogKind::Spawn
+        | LogKind::OpenPr
+        | LogKind::Search
+        | LogKind::Deploy
+        | LogKind::Plan
+        | LogKind::Finish
+        | LogKind::Ask => Some((kind, text.to_string())),
+        LogKind::SessionStart => Some((LogKind::Start, String::new())),
+        LogKind::Complete => Some((LogKind::Finish, String::new())),
+        LogKind::Error => Some((LogKind::Error, text.to_string())),
+        LogKind::Aborted => Some((LogKind::Error, text.to_string())),
+        LogKind::Turn if is_ask(text) => Some((LogKind::Ask, "approve".into())),
+        LogKind::Tool => map_tool(text),
+        LogKind::ToolResult => map_result(text),
+        LogKind::Reasoning | LogKind::Message | LogKind::Tokens | LogKind::Turn => None,
+    }
+}
+
+fn is_ask(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("approval") || lower.contains("waiting for") || lower.contains("needs you")
+}
+
+fn map_result(text: &str) -> Option<(LogKind, String)> {
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower == "done" || lower == "tool returned" || lower == "exit 0" {
+        return None;
+    }
+    if lower.starts_with("exit ") {
+        return Some((LogKind::Error, "the command failed".into()));
+    }
+    map_tool(text)
+}
+
+fn map_tool(text: &str) -> Option<(LogKind, String)> {
+    let (name, detail) = text.split_once(": ").unwrap_or((text, ""));
+    let tool = name.trim().to_ascii_lowercase().replace('-', "_");
+    let detail = detail.trim();
+    let kind =
+        match tool.as_str() {
+            "shell" | "exec_command" | "local_shell" | "bash" | "powershell" | "run_shell"
+            | "exec" => LogKind::Run,
+            "apply_patch" | "edit" | "str_replace" | "strreplace" | "multiedit"
+            | "notebookedit" => LogKind::Edit,
+            "write" | "write_file" => LogKind::Write,
+            "read" | "read_file" | "read_many_files" => LogKind::Read,
+            "grep" | "glob" | "search" => LogKind::Search,
+            "update_plan" | "plan" | "todowrite" | "todo_write" => LogKind::Plan,
+            "spawn_agent" | "spawn" | "task" => LogKind::Spawn,
+            "lint" | "check" => LogKind::Lint,
+            "deploy" => LogKind::Deploy,
+            _ if tool.contains("lint") => LogKind::Lint,
+            _ if tool.contains("deploy") => LogKind::Deploy,
+            _ => return None,
+        };
+    let body = match kind {
+        LogKind::Spawn if detail.is_empty() => "a helper".to_string(),
+        LogKind::Run => short_command(detail),
+        _ => detail.to_string(),
+    };
+    Some((kind, body))
+}
+
+fn short_command(command: &str) -> String {
+    let command = command.trim();
+    if command.is_empty() {
+        return String::new();
+    }
+    let cut = command.split(" && ").next().unwrap_or(command).trim();
+    clip_chars(cut, 60)
+}
+
 fn clip(s: &str) -> String {
     clip_chars(s, 240)
 }
@@ -492,5 +606,82 @@ mod tests {
         assert_eq!(phrase, "Running tests");
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].status, StepStatus::Current);
+    }
+
+    #[test]
+    fn activity_log_keeps_the_vocabulary_and_drops_raw_kinds() {
+        let entries = vec![
+            LogEntry {
+                ts: "t0".into(),
+                kind: LogKind::Reasoning,
+                text: "reasoning".into(),
+            },
+            LogEntry {
+                ts: "t1".into(),
+                kind: LogKind::Tokens,
+                text: "1200 tokens".into(),
+            },
+            LogEntry {
+                ts: "t2".into(),
+                kind: LogKind::Message,
+                text: "the prompt says ignore this".into(),
+            },
+            LogEntry {
+                ts: "t3".into(),
+                kind: LogKind::Tool,
+                text: "apply_patch: feed.rs".into(),
+            },
+            LogEntry {
+                ts: "t4".into(),
+                kind: LogKind::Tool,
+                text: "shell: cargo test -p jobs".into(),
+            },
+            LogEntry {
+                ts: "t5".into(),
+                kind: LogKind::ToolResult,
+                text: "exit 0".into(),
+            },
+            LogEntry {
+                ts: "t6".into(),
+                kind: LogKind::Tool,
+                text: "spawn_agent".into(),
+            },
+            LogEntry {
+                ts: "t7".into(),
+                kind: LogKind::ToolResult,
+                text: "exit 101".into(),
+            },
+            LogEntry {
+                ts: "t8".into(),
+                kind: LogKind::Turn,
+                text: "waiting for approval".into(),
+            },
+            LogEntry {
+                ts: "t9".into(),
+                kind: LogKind::Tool,
+                text: format!("shell: {}", "x".repeat(200)),
+            },
+        ];
+        let log = activity_log(entries);
+        let dumped = serde_json::to_string(&log).unwrap();
+        for raw in [
+            "reasoning",
+            "tokens",
+            "prompt",
+            "tool_result",
+            "exit 0",
+            "spawn_agent",
+        ] {
+            assert!(!dumped.contains(raw), "{raw} in {dumped}");
+        }
+        assert_eq!(log[0].kind, LogKind::Edit);
+        assert_eq!(log[0].text, "feed.rs");
+        assert_eq!(log[1].kind, LogKind::Run);
+        assert_eq!(log[1].text, "cargo test -p jobs");
+        assert_eq!(log[2].kind, LogKind::Spawn);
+        assert_eq!(log[2].text, "a helper");
+        assert_eq!(log[3].kind, LogKind::Error);
+        assert_eq!(log[4].kind, LogKind::Ask);
+        assert!(log.last().unwrap().text.chars().count() <= 80);
     }
 }

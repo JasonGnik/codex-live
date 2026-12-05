@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(main.tokens.output, 300);
         assert_eq!(main.tokens.total, 1500);
         assert_eq!(main.tokens.context_window, Some(128_000));
-        assert!(main.recent_log.iter().any(|l| l.text == "shell"));
+        assert!(main.recent_log.iter().any(|l| l.kind == LogKind::Run));
         let child = snap
             .agents
             .iter()

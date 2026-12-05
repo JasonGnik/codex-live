@@ -178,7 +178,7 @@ fn to_agent(
         plain_activity,
         steps,
         attention,
-        recent_log: row.log,
+        recent_log: crate::phrase::activity_log(row.log),
         tokens: row.tokens,
         model: row.model,
         started_at: iso_from_ms(row.started_ms),

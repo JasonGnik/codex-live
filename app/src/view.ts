@@ -14,7 +14,8 @@ import {
   type BotView,
   type FeedSnapshot,
 } from "./model";
-import { cycleShell, shellLabel, type LocalSettings } from "./shell";
+import { formatCount } from "./count.mjs";
+import { cycleShell, miniEgg, shellLabel, type LocalSettings } from "./shell";
 import { character, visualOf } from "./states";
 import { POOL, characterKey, characterLabel, cycleKey, defaultCharacter, spriteByKey, spriteFor, type Sprite } from "./sprites";
 import type { Agent } from "./types.gen";
@@ -63,6 +64,25 @@ function phrase(agent: Agent): string {
   return (agent.plain_activity ?? "").trim();
 }
 
+/** The long error sentence, when the feed has one. A bare state word is not a reason. */
+function reasonPlain(agent: Agent): string {
+  const extra = agent as Agent & { reason_plain?: string };
+  const reason = (extra.reason_plain ?? "").trim();
+  if (reason && !/^(error|working|thinking|idle|done|finished)$/i.test(reason)) return reason;
+  const line = phrase(agent);
+  if (line && !/^(error|working|thinking|idle|done|finished)$/i.test(line)) return line;
+  return "";
+}
+
+function errorText(agent: Agent, long: boolean): string {
+  const line = reasonPlain(agent);
+  if (!line) return "Error";
+  if (long) return line;
+  const hit = SHORT.find(([pattern]) => pattern.test(line));
+  if (hit) return hit[1];
+  return line.length > 12 ? `${line.slice(0, 12).trimEnd()}…` : line;
+}
+
 function face(bot: BotView, characters: Record<string, string>): Sprite {
   return spriteByKey(characterKey(bot.bot, characters)) ?? bot.sprite;
 }
@@ -104,6 +124,8 @@ export function controlContext(snap: FeedSnapshot | undefined, input: ScreenInpu
   const awake = snap?.summary ? splitBots(snap.summary, input.now).awake.map((bot) => bot.lead.id) : [];
   const settings = settingsIds(snap);
   const selected = input.device.page === "settings" ? settings[input.device.index] ?? "__shell__" : "";
+  const lead = snap?.summary?.agents.find((agent) => agent.id === input.device.drill);
+  const rows = botRows(snap, input);
   return {
     ids,
     awake,
@@ -111,7 +133,35 @@ export function controlContext(snap: FeedSnapshot | undefined, input: ScreenInpu
     settingsVerb: settingsVerb(selected, input.appearance),
     paged: awake.length >= 10,
     githubIndex: Math.max(0, settings.indexOf("__github__")),
+    rows,
+    rowName: (id) => rowLabel(snap, id),
+    botName: lead?.bot ?? "",
+    logPages: logPageCount(snap, input),
   };
+}
+
+function botRows(snap: FeedSnapshot | undefined, input: ScreenInput): string[] {
+  const id = input.device.drill;
+  if (!id || !snap?.summary) return [];
+  const kids = childrenOf(snap.summary, id);
+  const visible = input.wide ? kids : kids.slice(0, 3);
+  return [id, ...visible.map((kid) => kid.id)];
+}
+
+function rowLabel(snap: FeedSnapshot | undefined, id: string): string {
+  const agent = snap?.summary?.agents.find((item) => item.id === id);
+  if (!agent) return "";
+  return agent.parent_id ? displayName(agent) : agent.bot;
+}
+
+const LOG_DEVICE = 10;
+const LOG_SCREEN = 15;
+
+function logPageCount(snap: FeedSnapshot | undefined, input: ScreenInput): number {
+  if (!input.device.log || input.wide) return 1;
+  const agent = snap?.summary?.agents.find((item) => item.id === input.device.log);
+  if (!agent) return 1;
+  return Math.max(1, Math.ceil(mappedLog(agent).length / LOG_DEVICE));
 }
 
 function friendsUnlocked(snap: FeedSnapshot): boolean {
@@ -147,11 +197,8 @@ function tone(agent: Agent): string {
 
 function shortLabel(agent: Agent): string {
   if (agent.attention === "needs_you") return "Needs you";
+  if (agent.state === "error" || agent.attention === "error") return errorText(agent, false);
   const line = phrase(agent);
-  if (agent.state === "error" || agent.attention === "error") {
-    const hit = SHORT.find(([pattern]) => pattern.test(line));
-    return hit ? hit[1] : "Error";
-  }
   const hit = SHORT.find(([pattern]) => pattern.test(line));
   if (hit) return hit[1];
   const word: Record<string, string> = { working: "Working", thinking: "Thinking", idle: "Idle", done: "Done", error: "Error" };
@@ -167,15 +214,11 @@ function chip(agent: Agent): { text: string; cls: string } {
 
 function clock(mins: number | null, words: boolean): string {
   if (mins == null) return "";
+  if (mins < 1) return "just now";
   if (mins < 60) return words ? `${mins} min` : `${mins}m`;
   const hours = Math.floor(mins / 60);
   const rest = mins % 60;
   return rest ? `${hours}h ${rest}m` : `${hours}h`;
-}
-
-function runK(n: number): string {
-  if (n >= 1000) return `${Math.round(n / 1000)}k`;
-  return String(n);
 }
 
 function bolt(): string {
@@ -247,7 +290,7 @@ function tileFour(bot: BotView, input: ScreenInput, selected: boolean, span = fa
   const current = steps.findIndex((step) => step.status === "current");
   const at = current >= 0 ? current + 1 : steps.filter((step) => step.status === "done").length;
   const pip = steps.length ? `<span class="pipl">${pips(steps)}${at}/${steps.length}</span>` : "";
-  const line = phrase(lead);
+  const line = tone(lead) === "err" ? errorText(lead, true) : phrase(lead);
   return (
     `<button type="button" class="${tileClass(lead, selected, span)}" data-id="${esc(lead.id)}" data-bot="${esc(bot.bot)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
     `<div class="t-top"><span class="t-pet">${character(sprite, 32, visualOf(lead, input.now), "", false)}${alertHtml(lead, input.acked)}</span>` +
@@ -314,7 +357,7 @@ function mainView(snap: FeedSnapshot, input: ScreenInput, list: Action[]): { mod
           `<div class="vemp">${pets ? `<div class="slp">${pets}<i class="zz z1">z</i><i class="zz z2">z</i></div>` : ""}` +
           `<div class="t1">No bots working right now</div>` +
           `<div class="t2">${asleep.length} sleeping</div>` +
-          `${last ? `<div class="t2">Last: ${esc(last.bot)}${ago != null ? `, ${ago} min ago` : ""}</div>` : ""}</div>`,
+          `${last ? `<div class="t2">Last: ${esc(last.bot)}${ago != null ? `, ${ago < 1 ? "just now" : `${ago} min ago`}` : ""}</div>` : ""}</div>`,
         foot: footer(list, "main"),
       },
     };
@@ -346,17 +389,82 @@ function tokenLine(agent: Agent): string {
   if (!tokens || tokens.source !== "rollout") return "";
   const fresh = tokens.new_tokens;
   if (fresh <= 0 && tokens.cached_input <= 0) return "";
-  const head = `<b>${runK(fresh)} tokens this run</b>`;
-  const cache = tokens.cached_input > 0 ? `<span> · ${runK(tokens.cached_input)} from cache</span>` : "";
+  const head = `<b>${formatCount(fresh)} tokens this run</b>`;
+  const cache = tokens.cached_input > 0 ? `<span> · ${formatCount(tokens.cached_input)} from cache</span>` : "";
   return `<div class="ln tok">${head}${cache}</div>`;
 }
 
+interface LogLine {
+  cls: string;
+  mark: string;
+  text: string;
+  ts: string;
+}
+
+/** A kind with no entry is dropped. The raw kind is never printed. */
+function mapLine(kind: string, text: string): Omit<LogLine, "ts"> | null {
+  const body = text.trim().slice(0, 80);
+  switch (kind) {
+    case "start":
+      return { cls: "", mark: "", text: "Starting up…" };
+    case "read":
+      return { cls: "", mark: "", text: body ? `Read ${body}` : "Read" };
+    case "edit":
+      return { cls: "", mark: "", text: body ? `Edited ${body}` : "Edited" };
+    case "write":
+      return { cls: "", mark: "", text: body ? `Wrote ${body}` : "Wrote" };
+    case "run":
+      return { cls: "", mark: "", text: body ? `Ran ${body}` : "Ran" };
+    case "lint":
+      return { cls: "", mark: "", text: body ? `Checked ${body}` : "Checked lint" };
+    case "fix":
+      return { cls: "", mark: "", text: body ? `Fixed ${body}` : "Fixed" };
+    case "retry":
+      return { cls: "", mark: "", text: body ? `Retrying ${body}` : "Retrying with fix" };
+    case "spawn":
+      return { cls: "", mark: "", text: body ? `Spawned ${body}` : "Spawned" };
+    case "open_pr":
+      return { cls: "", mark: "", text: body ? `Opened ${body}` : "Opened a pull request" };
+    case "search":
+      return { cls: "", mark: "", text: body ? `Searched ${body}` : "Searched" };
+    case "deploy":
+      return { cls: "", mark: "", text: body ? `Deployed ${body}` : "Deployed" };
+    case "plan":
+      return { cls: "", mark: "", text: body ? `Planned ${body}` : "Planned" };
+    case "finish":
+      return { cls: "", mark: "", text: "Finished" };
+    case "error":
+      return { cls: "err", mark: "!", text: body || "Something failed" };
+    case "ask":
+      return { cls: "ask", mark: "?", text: /^needs you\b/i.test(body) ? body : body ? `Needs you: ${body}` : "Needs you" };
+    default:
+      return null;
+  }
+}
+
+function mappedLog(agent: Agent): LogLine[] {
+  const lines: LogLine[] = [];
+  for (const entry of agent.recent_log ?? []) {
+    const line = mapLine(entry.kind, entry.text ?? "");
+    if (line) lines.push({ ...line, ts: entry.ts });
+  }
+  return lines.reverse();
+}
+
+function agoLabel(ts: string, now: number): string {
+  const at = Date.parse(ts);
+  if (!Number.isFinite(at)) return "";
+  const mins = Math.floor((now - at) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  return `${Math.floor(mins / 60)}h ago`;
+}
+
 function historyLines(agent: Agent, wide: boolean): string[] {
-  const lines = (agent.recent_log ?? [])
-    .filter((entry) => entry.kind === "message")
-    .map((entry) => entry.text.trim())
-    .filter((text) => text && !/exec_|apply_patch|function_call|error: exit/i.test(text));
-  return lines.slice(-1 * (wide ? 4 : 2)).reverse();
+  return mappedLog(agent)
+    .map((line) => line.text)
+    .filter((text) => text && !/exec_|apply_patch|function_call|error: exit/i.test(text))
+    .slice(0, wide ? 4 : 2);
 }
 
 function botView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, list: Action[]): { mode: string; sections: Sections } {
@@ -379,7 +487,7 @@ function botView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, list: Act
       const step = steps[index];
       const kind = index < currentIndex || step.status === "done" ? "done" : index === currentIndex || step.status === "current" ? "cur" : "todo";
       const mark = kind === "done" ? "✓" : kind === "cur" ? "▶" : "☐";
-      return `<div class="ln ${kind === "cur" ? "" : kind}"><span class="ck">${mark}</span><span class="one">${esc(step.label)}</span></div>`;
+      return `<div class="ln ${kind === "cur" ? "" : kind}"><span class="ck">${mark}\u00a0</span><span class="one">${esc(step.label)}</span></div>`;
     })
     .join("");
   const stepHead = steps.length
@@ -388,16 +496,18 @@ function botView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, list: Act
   const kids = childrenOf(snap.summary!, agent.id);
   const visible = input.wide ? kids : kids.slice(0, 3);
   const extra = kids.length - visible.length;
+  const selected = input.device.row;
   const rows = visible
-    .map((kid) => {
-      const activity = phrase(kid);
+    .map((kid, index) => {
+      const activity = (kid.plain_activity ?? "").trim();
       const word = (kid.status || kid.state || "").trim();
+      const row = index + 1;
       return (
-        `<div class="hr" data-status="${esc(word)}" data-activity="${esc(activity)}" data-started="${esc(kid.started_at ?? "")}">` +
+        `<button type="button" class="hr${selected === row ? " sel" : ""}" data-row="${row}" data-id="${esc(kid.id)}" data-status="${esc(word)}" data-activity="${esc(activity)}" data-started="${esc(kid.started_at ?? "")}" data-tauri-drag-region="false">` +
         `${character(sprite, 16, visualOf(kid, input.now), "", false)}` +
         `<span class="hn one">${esc(displayName(kid))}</span>` +
-        `<span class="hl2 one">${esc(activity)}</span>` +
-        `<span class="hs s-${esc(kid.state)}">${esc(word)}</span></div>`
+        `<span class="hl2 one">${activity ? esc(activity) : ""}</span>` +
+        `<span class="hs s-${esc(kid.state)}">${esc(word)}</span></button>`
       );
     })
     .join("");
@@ -413,13 +523,70 @@ function botView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, list: Act
   const tokens = tokenLine(agent);
   const now = line ? `<div class="ln"><span class="lbl">Now</span><span class="one">${esc(line)}</span></div>` : "";
   const body =
-    `<div class="bp" style="--c:${sprite.color}"><div class="bp-h"><span class="t-pet">${character(sprite, 28, state, "", false)}${alertHtml(agent, input.acked)}</span>` +
+    `<div class="bp" style="--c:${sprite.color}">` +
+    `<button type="button" class="bp-back" data-nav="main" data-tauri-drag-region="false">◂ Main</button>` +
+    `<button type="button" class="bp-h${selected === 0 ? " sel" : ""}" data-row="0" data-id="${esc(agent.id)}" data-tauri-drag-region="false">` +
+    `<span class="t-pet">${character(sprite, 28, state, "", false)}${alertHtml(agent, input.acked)}</span>` +
     `<div class="bp-copy"><div class="bp-nm one">${esc(agent.bot.toUpperCase())}</div>` +
     `<div class="bp-st"><span class="vchip ${status.cls}">${esc(status.text)}</span>` +
-    `${mins != null ? `<span>${clock(mins, true)} on task</span>` : ""}</div></div></div>` +
+    `${mins != null ? `<span>${clock(mins, true)} on task</span>` : ""}</div></div></button>` +
     `${now || stepHead || tokens ? `<div class="bp-sec">${now}${stepHead}${tokens}</div>` : ""}` +
     `${helpers}${past}</div>`;
   return { mode: "v bot", sections: { body, foot: footer(list, "bot") } };
+}
+
+function logStatus(agent: Agent, now: number): { text: string; cls: string } {
+  const mins = onTask(agent.started_at, now);
+  const dur = mins == null ? "" : ` · ${clock(mins, true)}`;
+  const steps = agent.steps ?? [];
+  const current = steps.findIndex((step) => step.status === "current");
+  const at = current >= 0 ? current : steps.findIndex((step) => step.status !== "done");
+  const step = at >= 0 ? steps[at] : undefined;
+  const stepBit = step ? `Step ${at + 1} of ${steps.length} · ` : "";
+  if (agent.state === "error" || agent.attention === "error") return { text: `${stepBit}Error${dur}`, cls: "err" };
+  if (agent.attention === "needs_you") return { text: `${stepBit}Needs you${dur}`, cls: "ask" };
+  if (agent.state === "done" || agent.attention === "finished") return { text: dur ? `Finished${dur}` : "Finished", cls: "done" };
+  if (step) return { text: `${stepBit}${step.label}${dur}`, cls: "" };
+  const line = phrase(agent);
+  if (line) return { text: `${line}${dur}`, cls: "" };
+  return { text: "Starting up…", cls: "wait" };
+}
+
+function logPager(page: number, pages: number): string {
+  return (
+    `<span class="v-pg"><button type="button" class="pg${page === 0 ? " dim" : ""}" data-log="-1" data-tauri-drag-region="false" aria-label="Previous page">◂</button>` +
+    `<span>${page + 1}/${pages}</span>` +
+    `<button type="button" class="pg${page >= pages - 1 ? " dim" : ""}" data-log="1" data-tauri-drag-region="false" aria-label="Next page">▸</button></span>`
+  );
+}
+
+function logView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, list: Action[]): { mode: string; sections: Sections } {
+  const sprite = spriteForAgent(agent, input.appearance.characters);
+  const parent = agent.parent_id ? snap.summary?.agents.find((item) => item.id === agent.parent_id) : undefined;
+  const status = logStatus(agent, input.now);
+  const mark = status.cls === "err" ? "! " : status.cls === "ask" ? "? " : "";
+  const lines = mappedLog(agent);
+  const size = input.wide ? LOG_SCREEN : LOG_DEVICE;
+  const pages = input.wide ? 1 : Math.max(1, Math.ceil(lines.length / LOG_DEVICE));
+  const page = input.wide ? 0 : ((input.device.logPage % pages) + pages) % pages;
+  const shown = lines.slice(page * size, page * size + size);
+  const rows = shown
+    .map(
+      (line) =>
+        `<div class="lg-row${line.cls ? ` ${line.cls}` : ""}"><span class="lg-tm">${esc(agoLabel(line.ts, input.now))}</span>` +
+        `<span class="lg-slot">${line.mark ? esc(line.mark) : ""}</span><span class="lg-tx">${esc(line.text)}</span></div>`,
+    )
+    .join("");
+  const name = agent.parent_id ? displayName(agent) : agent.bot;
+  const body =
+    `<div class="lg" style="--c:${sprite.color}">` +
+    `<div class="lg-h"><span class="t-pet">${character(sprite, 28, visualOf(agent, input.now), "", false)}</span>` +
+    `<div class="lg-id"><span class="lg-nm">${esc(name.toUpperCase())}</span>` +
+    `${parent ? `<span class="lg-of">${esc(parent.bot)}</span>` : ""}</div></div>` +
+    `<div class="lg-sub${status.cls ? ` ${status.cls}` : ""}">${esc(mark)}${esc(status.text)}</div>` +
+    `<div class="lg-list">${rows}</div></div>`;
+  const mid = pages > 1 ? logPager(page, pages) : "";
+  return { mode: "v vlog", sections: { head: header("LOG", snap, mid), body, foot: footer(list, "bot") } };
 }
 
 function sleepingView(snap: FeedSnapshot, input: ScreenInput, list: Action[]): { mode: string; sections: Sections } {
@@ -429,10 +596,11 @@ function sleepingView(snap: FeedSnapshot, input: ScreenInput, list: Action[]): {
     .map((bot, i) => {
       const lead = bot.lead;
       const sprite = face(bot, input.appearance.characters);
-      const ago = lead.started_at ? onTask(lead.last_activity_at, input.now) : null;
+      const ago = lead.last_activity_at ? onTask(lead.last_activity_at, input.now) : null;
       const state = lead.state === "done" || lead.attention === "finished" ? "done" : "idle";
-      const line = ago == null ? "" : state === "done" ? `done ${clock(ago, false)} ago` : `idle ${clock(ago, false)}`;
-      const badge = lead.attention === "finished" ? alertHtml({ ...lead, attention: "finished" }, input.acked) : "";
+      const line =
+        ago == null ? "" : ago < 1 ? (state === "done" ? "done just now" : "idle now") : state === "done" ? `done ${clock(ago, false)} ago` : `idle ${clock(ago, false)}`;
+      const badge = state === "done" ? alertHtml({ ...lead, attention: "finished" }, input.acked) : "";
       return (
         `<button type="button" class="vcot${i === index ? " sel" : ""}" data-id="${esc(lead.id)}" data-bot="${esc(bot.bot)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
         `<div class="vcs"><i class="vpil"></i>${character(sprite, 32, "done", "", false)}<i class="zz z1">z</i><i class="zz z2">z</i>${badge}</div>` +
@@ -485,11 +653,10 @@ function settingsView(snap: FeedSnapshot, input: ScreenInput, list: Action[]): {
   const ids = settingsIds(snap);
   const index = ids.length ? input.device.index % ids.length : 0;
   const shell = input.appearance.shell || "lemon-pop";
-  const eggs: Record<string, string> = { "lemon-pop": "#ffe14a", smoke: "#d5d8e0", bubble: "#ff7eb6" };
   const tiles = ["lemon-pop", "smoke", "bubble"]
     .map(
       (id) =>
-        `<button type="button" class="vtile${id === shell ? " on" : ""}" data-shell-pick="${id}" data-tauri-drag-region="false"><i class="egglet" style="background:${eggs[id]}"></i><span>${esc(shellLabel(id))}</span></button>`,
+        `<button type="button" class="vtile${id === shell ? " on" : ""}" data-shell-pick="${id}" data-tauri-drag-region="false">${miniEgg(id)}<span>${esc(shellLabel(id))}</span></button>`,
     )
     .join("");
   const names = ids.filter((id) => !id.startsWith("__"));
@@ -502,7 +669,7 @@ function settingsView(snap: FeedSnapshot, input: ScreenInput, list: Action[]): {
       return (
         `<button type="button" class="vcr${on ? " sel" : ""}" data-pick="${esc(bot)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
         `${character(sprite, 14, "idle", "", false)}<span class="vcb one">${esc(bot)}</span>` +
-        `<span class="vcv"><span class="cvn">${esc(characterLabel(key))}</span><span class="vix">${at + 1}/13</span></span></button>`
+        `<span class="vcv">${on ? `<span class="ar">◂</span>` : ""}<span class="cvn">${esc(characterLabel(key))}</span>${on ? `<span class="ar">▸</span>` : ""}<span class="vix">${at + 1}/13</span></span></button>`
       );
     })
     .join("");
@@ -528,6 +695,10 @@ export function deviceView(snap: FeedSnapshot, input: ScreenInput): { mode: stri
   if (input.device.page === "settings") return settingsView(snap, input, list);
   if (input.device.page === "friends") return friendsView(snap, list);
   const summary = snap.summary;
+  if (input.device.log && summary) {
+    const agent = summary.agents.find((item) => item.id === input.device.log);
+    if (agent) return logView(snap, agent, input, list);
+  }
   if (input.device.drill && summary) {
     const agent = summary.agents.find((item) => item.id === input.device.drill);
     if (agent) return botView(snap, agent, input, list);
@@ -575,7 +746,7 @@ export function advancedHtml(servers: string, status: string, error: string, lau
     `<div class="note">Only change this if your Grokagatchi server runs somewhere else. Never shown on the device.</div>` +
     `<button type="button" class="login" data-act="login" aria-pressed="${launch ? "true" : "false"}">Launch at login</button>` +
     `<div class="bt"><button type="button" data-adv="reset">Reset</button><button type="button" data-adv="test">Test</button>` +
-    `<button type="button" class="p" data-act="save">Save</button>` +
-    `<button type="button" data-act="quit">QUIT GROKAGATCHI</button></div></div></div>`
+    `<button type="button" class="p" data-act="save">Save</button></div>` +
+    `<div class="quitrow"><button type="button" data-act="quit">QUIT GROKAGATCHI</button></div></div></div>`
   );
 }

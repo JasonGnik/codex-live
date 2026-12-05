@@ -28,16 +28,33 @@ export type Provider = "codex" | "claude" | "gemini" | "grok";
  * via the `definition` "LogKind".
  */
 export type LogKind =
-  | "session_start"
-  | "turn"
-  | "tool"
-  | "tool_result"
-  | "reasoning"
-  | "message"
-  | "tokens"
-  | "complete"
-  | "aborted"
-  | "error";
+  | (
+      | "session_start"
+      | "turn"
+      | "tool"
+      | "tool_result"
+      | "reasoning"
+      | "message"
+      | "tokens"
+      | "complete"
+      | "aborted"
+      | "error"
+      | "read"
+      | "edit"
+      | "write"
+      | "run"
+      | "lint"
+      | "fix"
+      | "retry"
+      | "spawn"
+      | "open_pr"
+      | "search"
+      | "deploy"
+      | "plan"
+      | "finish"
+    )
+  | "start"
+  | "ask";
 /**
  * What the agent is doing right now, derived from rollout events plus process liveness.
  *

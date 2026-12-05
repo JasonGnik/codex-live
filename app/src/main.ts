@@ -6,7 +6,7 @@ import "./app.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { applyChrome, type WindowState } from "./chrome";
-import { device as fresh, holdOpen, openBot, reduce, turnSheet, type Device, type Input } from "./machine";
+import { device as fresh, holdOpen, openBot, reduce, selectRow, turnLog, turnSheet, type Device, type Input } from "./machine";
 import { duration, splitBots, type Config, type FeedSnapshot } from "./model";
 import { DEFAULT_SHELL_ID, installShell, paintCharm, type LocalSettings } from "./shell";
 import { advancedHtml, alertKey, applyEdit, controlContext, deviceView, idsFor, offlineView, type ScreenInput } from "./view";
@@ -215,13 +215,13 @@ function showInlineAdvanced() {
 }
 
 function goSettings() {
-  ui = { page: "settings", index: 0, drill: null };
+  ui = { page: "settings", index: 0, drill: null, row: 0, log: null, logPage: 0 };
   settingsError = "";
   render();
 }
 
 function goMain() {
-  ui = { page: "main", index: 0, drill: null };
+  ui = { page: "main", index: 0, drill: null, row: 0, log: null, logPage: 0 };
   settingsError = "";
   render();
 }
@@ -275,7 +275,7 @@ document.addEventListener("click", async (event) => {
   if (shellPick) {
     appearance = { ...appearance, shell: shellPick };
     installShell(deviceEl, appearance.shell);
-    ui = { ...ui, page: "settings", index: 0, drill: null };
+    ui = { ...ui, page: "settings", index: 0, drill: null, row: 0, log: null, logPage: 0 };
     settingsError = "";
     void saveAppearance();
     render();
@@ -295,9 +295,25 @@ document.addEventListener("click", async (event) => {
   }
   const go = target.closest<HTMLElement>("[data-go]")?.dataset.go;
   if (go) {
-    const ids = idsFor(snap, { page: "settings", index: 0, drill: null }, appearance);
-    ui = { page: "settings", index: Math.max(0, ids.indexOf(go)), drill: null };
+    const ids = idsFor(snap, { page: "settings", index: 0, drill: null, row: 0, log: null, logPage: 0 }, appearance);
+    ui = { page: "settings", index: Math.max(0, ids.indexOf(go)), drill: null, row: 0, log: null, logPage: 0 };
     press("open");
+    return;
+  }
+  const logTurn = target.closest<HTMLElement>("[data-log]")?.dataset.log;
+  if (logTurn && ui.log) {
+    ui = turnLog(ui, Number(logTurn) < 0 ? -1 : 1, controlContext(snap, screen()).logPages);
+    render();
+    return;
+  }
+  const rowPick = target.closest<HTMLElement>("[data-row]")?.dataset.row;
+  if (rowPick != null && ui.drill && !ui.log) {
+    const row = Number(rowPick);
+    if (ui.row === row) press("open");
+    else {
+      ui = selectRow(ui, row);
+      render();
+    }
     return;
   }
   const sheet = target.closest<HTMLElement>("[data-sheet]")?.dataset.sheet;
@@ -435,6 +451,38 @@ function clampScale(scale: number, screenMode: boolean) {
 
 let grip: { x: number; y: number; start: number; baseW: number; baseH: number; corner: string; screen: boolean; next: number } | null = null;
 
+function tipText(scale: number): string {
+  return `${Math.round(scale * 100)}% · drag corner`;
+}
+
+function showTip(text: string) {
+  const tip = document.querySelector<HTMLElement>(".sztip");
+  if (!tip) return;
+  tip.hidden = false;
+  tip.textContent = text;
+}
+
+function hideTip() {
+  const tip = document.querySelector<HTMLElement>(".sztip");
+  if (tip) tip.hidden = true;
+}
+
+document.addEventListener("pointerover", (event) => {
+  const handle = (event.target as HTMLElement).closest?.(".grip");
+  if (!handle || grip || document.body.dataset.placement === "collapsed") return;
+  const screen = document.body.dataset.surface === "screen";
+  showTip(tipText(screen ? chrome.screen_scale : chrome.scale));
+});
+
+document.addEventListener("pointerout", (event) => {
+  if (grip) return;
+  const handle = (event.target as HTMLElement).closest?.(".grip");
+  if (!handle) return;
+  const next = event.relatedTarget;
+  if (next instanceof Node && handle.contains(next)) return;
+  hideTip();
+});
+
 document.addEventListener("pointerdown", (event) => {
   const handle = (event.target as HTMLElement).closest<HTMLElement>(".grip");
   if (!handle || event.button !== 0 || document.body.dataset.placement === "collapsed") return;
@@ -452,11 +500,7 @@ document.addEventListener("pointerdown", (event) => {
     screen,
     next: start,
   };
-  const tip = document.querySelector<HTMLElement>(".sztip");
-  if (tip) {
-    tip.hidden = false;
-    tip.textContent = `${Math.round(start * 100)}% · drag corner`;
-  }
+  showTip(tipText(start));
 });
 
 document.addEventListener("pointermove", (event) => {
@@ -469,16 +513,14 @@ document.addEventListener("pointermove", (event) => {
   const sy = (grip.baseH * grip.start + growY) / grip.baseH;
   grip.next = clampScale(Math.abs(growX) >= Math.abs(growY) ? sx : sy, grip.screen);
   document.documentElement.style.setProperty("--ui-scale", String(grip.next));
-  const tip = document.querySelector<HTMLElement>(".sztip");
-  if (tip) tip.textContent = `${Math.round(grip.next * 100)}% · drag corner`;
+  showTip(tipText(grip.next));
 });
 
 document.addEventListener("pointerup", () => {
   if (!grip) return;
   const next = grip.next;
   grip = null;
-  const tip = document.querySelector<HTMLElement>(".sztip");
-  if (tip) tip.hidden = true;
+  if (!document.querySelector(".grip.se:hover")) hideTip();
   void invoke<WindowState>("set_scale", { scale: next }).then(async (state) => {
     chrome = state;
     applyChrome(chrome);

@@ -129,6 +129,31 @@ export function resolveShell(id: string | undefined): Skin {
   return SKINS.find((skin) => skin.id === id) ?? SKINS[0];
 }
 
+/** A 16×20 egg for the Settings shell row. */
+export function miniEgg(id: string): string {
+  const skin = resolveShell(id);
+  const gid = `me${skin.id.replace(/[^a-z]/g, "")}`;
+  return (
+    `<svg class="megg" width="16" height="20" viewBox="0 0 400 500" aria-hidden="true">` +
+    `<defs><radialGradient id="${gid}" cx="38%" cy="30%" r="80%">` +
+    `<stop offset="0" stop-color="${skin.grad[0]}"/><stop offset=".45" stop-color="${skin.grad[1]}"/><stop offset="1" stop-color="${skin.grad[2]}"/>` +
+    `</radialGradient></defs>` +
+    `<path d="${EGG}" fill="url(#${gid})" stroke="${skin.rim}" stroke-width="14"/>` +
+    `<rect x="74" y="150" width="252" height="190" rx="40" fill="${skin.frame}"/>` +
+    `<rect x="100" y="176" width="200" height="138" rx="14" fill="#07080c"/>` +
+    `<circle cx="130" cy="408" r="22" fill="${skin.btn}"/>` +
+    `<circle cx="200" cy="420" r="22" fill="${skin.btn}"/>` +
+    `<circle cx="270" cy="408" r="22" fill="${skin.btn}"/></svg>`
+  );
+}
+
+const GRIP =
+  `<svg width="14" height="14" viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true">` +
+  `<g fill="#a9b1c2"><rect x="6" y="0" width="1" height="1"/><rect x="4" y="2" width="1" height="1"/>` +
+  `<rect x="6" y="2" width="1" height="1"/><rect x="2" y="4" width="1" height="1"/><rect x="4" y="4" width="1" height="1"/>` +
+  `<rect x="6" y="4" width="1" height="1"/><rect x="0" y="6" width="1" height="1"/><rect x="2" y="6" width="1" height="1"/>` +
+  `<rect x="4" y="6" width="1" height="1"/><rect x="6" y="6" width="1" height="1"/></g></svg>`;
+
 function deco(skin: Skin): string {
   const c = skin.decoCol;
   if (skin.deco === "stars") {
@@ -185,7 +210,7 @@ function shellSvg(skin: Skin): string {
         `<g class="btn"><circle cx="${x}" cy="${y + 2.5}" r="17" fill="rgba(0,0,0,.28)"/>` +
         `<circle cx="${x}" cy="${y}" r="17" fill="url(#bt${id})" stroke="${skin.btnRim}" stroke-width="1.5"/>` +
         `<ellipse cx="${x - 5}" cy="${y - 7}" rx="6" ry="3.2" fill="#fff" fill-opacity=".55"/>` +
-        `<text x="${x}" y="${y + 4}" text-anchor="middle" class="bkey" fill="#17171c">${key}</text></g>`,
+        `<text x="${x}" y="${y + 4}" text-anchor="middle" class="bkey" fill="#17171c" fill-opacity="0.72">${key}</text></g>`,
     )
     .join("");
   return (
@@ -291,7 +316,7 @@ export function installShell(device: HTMLElement, id: string = DEFAULT_SHELL_ID)
   if (!device.querySelector(".grip")) {
     device.insertAdjacentHTML(
       "beforeend",
-      `<button type="button" class="grip se" data-corner="se" aria-label="Resize"></button><div class="sztip" hidden></div>`,
+      `<button type="button" class="grip se sogrip" data-corner="se" aria-label="Resize">${GRIP}</button><div class="sztip" hidden></div>`,
     );
   }
   const svg = host.querySelector(".egg");

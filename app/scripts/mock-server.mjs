@@ -156,14 +156,17 @@ function demo(step) {
     agents.push(a);
     return a;
   };
-  const sub = (parent, n, nickname, state, total, startOffset) => {
+  const sub = (parent, n, nickname, state, total, startOffset, activity = "") => {
     const a = agent(`${parent.id}-${n}`, parent.bot, state, [Math.round(total * 0.9), Math.round(total * 0.08), Math.round(total * 0.02), Math.round(total * 0.01)], {
       parent_id: parent.id, nickname, depth: 1, agent_path: `/root/${nickname}`, started_at: iso(now - 13 * 60e3 + startOffset * 1000),
+      plain_activity: activity,
     });
     parent.children.push(a.id);
     return a;
   };
 
+  const stamp = (mins) => iso(now - mins * 60e3 - (mins === 0 ? 8000 : 0));
+  const feed = (rows) => rows.map(([mins, kind, text]) => ({ ts: stamp(mins), kind, text }));
   const dyson = agent("demo-dyson", "Dyson Swarm", "working", [2105900, 188700, 54210, 40630], {
     current_activity: "running exec_command: cargo test -p swarm",
     plain_activity: "Running tests",
@@ -176,25 +179,33 @@ function demo(step) {
       { label: "Ship it", status: "todo" },
     ],
   });
-  const t = (s) => iso(now - (40 - s) * 1000);
-  dyson.recent_log = [
-    ["turn", "turn · gpt-6.2-sol (high)"],
-    ["tool", 'exec_command: rg -n "swarm_tick" src/'],
-    ["tool_result", "exit 0"],
-    ["reasoning", "reasoning"],
-    ["tool", "apply_patch: src/swarm/alloc.rs"],
-    ["tool_result", "tool returned"],
-    ["tool", "exec_command: cargo test -p swarm"],
-    ["tool_result", "exit 0"],
-    ["message", "Allocation pass ready for review"],
-    ["tool", "exec_command: git diff --stat"],
-    ["tool_result", "exit 0"],
-    ["tool", "exec_command: cargo test -p swarm"],
-  ].map(([kind, text], i) => ({ ts: t(i * 3), kind, text }));
-  sub(dyson, 1, "explorer", "done", 312400, 0);
-  sub(dyson, 2, "worker-1", "working", 401900, 60);
-  sub(dyson, 3, "worker-2", step % 4 === 3 ? "thinking" : "working", 358300, 120);
-  if (step % 6 >= 2) sub(dyson, 4, "reviewer", "working", 136210 + step * 1000, 600);
+  dyson.recent_log = feed([
+    [20, "write", "w".repeat(90)],
+    [19, "reasoning", "thinking about box.local"],
+    [18, "start", ""],
+    [17, "read", "12 job posts"],
+    [16, "write", "a short summary of the twelve filtered job posts for review"],
+    [15, "search", "the feed"],
+    [14, "plan", "the parser change"],
+    [13, "edit", "the job filter"],
+    [12, "lint", ""],
+    [11, "spawn", "Zeno"],
+    [10, "spawn", "drafter"],
+    [9, "edit", "feed.rs"],
+    [8, "run", "cargo test, 2 failed"],
+    [7, "fix", "2 failing tests"],
+    [6, "edit", "job_filter.rs"],
+    [5, "retry", ""],
+    [4, "run", "cargo test"],
+    [3, "tokens", "1200 tokens"],
+    [2, "read", "alloc.rs"],
+    [1, "edit", "alloc.rs"],
+    [0, "run", "cargo test -p swarm"],
+  ]);
+  sub(dyson, 1, "explorer", "done", 312400, 0, "Reading test output");
+  sub(dyson, 2, "worker-1", "working", 401900, 60, "Editing the parser");
+  sub(dyson, 3, "worker-2", step % 4 === 3 ? "thinking" : "working", 358300, 120, "");
+  if (step % 6 >= 2) sub(dyson, 4, "reviewer", "working", 136210 + step * 1000, 600, "Writing the summary");
 
   const careerQuiet = now - 31 * 60e3;
   const career = agent("demo-career", "Career Agent", "working", [1284300, 96420, 31870, 18240], {
@@ -203,23 +214,60 @@ function demo(step) {
     last_activity_at: iso(careerQuiet),
     last_activity_ms: careerQuiet,
   });
-  sub(career, 1, "researcher", "done", 402300, 0);
-  sub(career, 2, "drafter", "thinking", 188900, 60);
+  career.recent_log = feed([
+    [6, "read", "the brief"],
+    [4, "spawn", "drafter"],
+    [2, "ask", "approve the reply"],
+    [0, "edit", "the reply"],
+  ]);
+  sub(career, 1, "researcher", "done", 402300, 0, "Reading the brief");
+  const drafter = sub(career, 2, "drafter", "thinking", 188900, 60, "Drafting the reply");
+  drafter.started_at = iso(now - 4 * 60e3);
+  drafter.recent_log = feed([
+    [3, "read", "the brief"],
+    [1, "write", "the reply"],
+    [0, "edit", "the reply"],
+  ]);
   const redwood = agent("demo-redwood", "Redwood RAG", "thinking", [842100, 61300, 22410, 9870], {
     plain_activity: "Thinking",
   });
-  sub(redwood, 1, "indexer", "working", 301400, 0);
+  sub(redwood, 1, "indexer", "working", 301400, 0, "Reading the index");
   agent("demo-kc", "Kardashev Clock", "idle", [476000, 39500, 14300, 7700]);
   const quiet = now - 30 * 60e3;
   const asleep = { last_activity_at: iso(quiet), last_activity_ms: quiet, liveness: "inactive", pid: null, ended_at: iso(quiet) };
-  agent("demo-music", "Music Makers", "done", [310400, 24100, 8900, 3200], asleep);
-  agent("demo-smb", "SMB Outreach", "error", [198600, 17800, 6100, 2050], asleep);
+  agent("demo-music", "Music Makers", "done", [310400, 24100, 8900, 3200], {
+    ...asleep,
+    started_at: iso(now - 22 * 60e3),
+    recent_log: feed([
+      [18, "edit", "the chorus"],
+      [0, "finish", ""],
+    ]),
+  });
+  agent("demo-smb", "SMB Outreach", "error", [198600, 17800, 6100, 2050], {
+    ...asleep,
+    plain_activity: "Error",
+    reason_plain: "Login failed on the CRM",
+    started_at: iso(now - 31 * 60e3),
+    steps: [
+      { label: "Open the CRM", status: "done" },
+      { label: "Sign in", status: "done" },
+      { label: "Load contacts", status: "done" },
+      { label: "Send the note", status: "current" },
+    ],
+    recent_log: feed([
+      [8, "run", "the import"],
+      [4, "error", "Build failed on CI"],
+      [1, "ask", "approve the push"],
+      [0, "error", "Login failed on the CRM"],
+    ]),
+  });
   agent("demo-owl", "Night Owl", "idle", [0, 0, 0, 0], {
     tokens: { cached_input: 0, uncached_input: 0, output: 0, reasoning: 0, total: 96000, context_window: null, last_turn_input: null, source: "db_total", new_tokens: 0 },
     plain_activity: "",
     steps: [],
     attention: "none",
     started_at: "",
+    recent_log: feed([[0, "start", ""]]),
   });
 
   agents.sort((a, b) => b.last_activity_ms - a.last_activity_ms || a.id.localeCompare(b.id));
@@ -230,7 +278,7 @@ function demo(step) {
   const reset = { epoch: Math.floor(now / 1000) + 2 * 86400 + 17 * 3600, iso: "" };
   reset.iso = new Date(reset.epoch * 1000).toISOString();
   return {
-    schema_version: 4, updated_at: iso(now), updated_at_ms: now,
+    schema_version: 5, updated_at: iso(now), updated_at_ms: now,
     weekly_limit_percent: 62, weekly_reset_at: reset,
     rate_limits: [{ provider: "codex", plan_type: "pro", observed_at: iso(now), weekly: { used_percent: 62, window_minutes: 10080, resets_at: reset }, five_hour: null, credits: null }],
     counts: { agents: agents.length, threads_total: agents.length, live: agents.filter((a) => a.liveness === "live").length, recent: 0, by_state: { working: by("working"), thinking: by("thinking"), idle: by("idle"), done: by("done"), error: by("error") } },
@@ -285,7 +333,7 @@ function laptop() {
     last_activity_at: iso(now - 4000), last_activity_ms: now - 4000,
   };
   return {
-    schema_version: 4, updated_at: iso(now), updated_at_ms: now,
+    schema_version: 5, updated_at: iso(now), updated_at_ms: now,
     weekly_limit_percent: null, weekly_reset_at: null, rate_limits: [],
     counts: { agents: 1, threads_total: 1, live: 1, recent: 0, by_state: { working: 0, thinking: 1, idle: 0, done: 0, error: 0 } },
     bots: [{ bot: "Field Kit", agents: 1, live: 1 }], processes: [], agents: [agent],

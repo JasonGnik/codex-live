@@ -412,18 +412,49 @@
       }
     },
     "LogKind": {
-      "type": "string",
-      "enum": [
-        "session_start",
-        "turn",
-        "tool",
-        "tool_result",
-        "reasoning",
-        "message",
-        "tokens",
-        "complete",
-        "aborted",
-        "error"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "session_start",
+            "turn",
+            "tool",
+            "tool_result",
+            "reasoning",
+            "message",
+            "tokens",
+            "complete",
+            "aborted",
+            "error",
+            "read",
+            "edit",
+            "write",
+            "run",
+            "lint",
+            "fix",
+            "retry",
+            "spawn",
+            "open_pr",
+            "search",
+            "deploy",
+            "plan",
+            "finish"
+          ]
+        },
+        {
+          "description": "The run began. The client prints \"Starting up…\".",
+          "type": "string",
+          "enum": [
+            "start"
+          ]
+        },
+        {
+          "description": "Waiting on a person. The client prints \"Needs you: {text}\".",
+          "type": "string",
+          "enum": [
+            "ask"
+          ]
+        }
       ]
     },
     "ProcessInfo": {

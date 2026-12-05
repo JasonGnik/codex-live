@@ -7,7 +7,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Where an agent's session came from. One parser per variant. A missing install is omitted
 /// from the feed, not reported as an error.
@@ -110,6 +110,23 @@ pub enum LogKind {
     Complete,
     Aborted,
     Error,
+    /// The run began. The client prints "Starting up…".
+    Start,
+    Read,
+    Edit,
+    Write,
+    Run,
+    Lint,
+    Fix,
+    Retry,
+    Spawn,
+    OpenPr,
+    Search,
+    Deploy,
+    Plan,
+    Finish,
+    /// Waiting on a person. The client prints "Needs you: {text}".
+    Ask,
 }
 
 /// One redacted, truncated line of agent activity. Never contains prompt or instruction text.

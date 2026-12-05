@@ -231,7 +231,9 @@ fn pending_tool_call_makes_agent_working_end_to_end() {
     assert!(p.steps.is_empty());
     assert_eq!(p.attention, codex_live_types::Attention::None);
     let last = p.recent_log.last().unwrap();
-    assert_eq!(last.kind, codex_live_types::LogKind::Tool);
+    assert_eq!(last.kind, codex_live_types::LogKind::Run);
+    assert!(last.text.contains("cargo test"), "{}", last.text);
+    assert!(!last.text.contains("shell:"));
     assert!(!serde_json::to_string(&s).unwrap().contains("abc123"));
 }
 

@@ -1,5 +1,5 @@
 {
-  "schema_version": 4,
+  "schema_version": 5,
   "updated_at": "2026-12-04T21:50:00.000Z",
   "updated_at_ms": 1796421000000,
   "weekly_limit_percent": 94.0,
@@ -70,18 +70,8 @@
       "recent_log": [
         {
           "ts": "2026-12-04T21:41:43.320Z",
-          "kind": "session_start",
-          "text": "session started"
-        },
-        {
-          "ts": "2026-12-04T21:41:44.085Z",
-          "kind": "turn",
-          "text": "turn · gpt-6.2-sol (high)"
-        },
-        {
-          "ts": "2026-12-04T21:49:53.755Z",
-          "kind": "tokens",
-          "text": "tokens 4,863,321 total (4,751,872 cached input)"
+          "kind": "start",
+          "text": ""
         }
       ],
       "tokens": {
@@ -286,18 +276,8 @@
       "recent_log": [
         {
           "ts": "2026-12-04T20:02:01.844Z",
-          "kind": "session_start",
-          "text": "session started"
-        },
-        {
-          "ts": "2026-12-04T20:02:02.846Z",
-          "kind": "turn",
-          "text": "turn · gpt-6.2-sol (high)"
-        },
-        {
-          "ts": "2026-12-04T20:20:59.875Z",
-          "kind": "tokens",
-          "text": "tokens 8,300,925 total (8,113,664 cached input)"
+          "kind": "start",
+          "text": ""
         }
       ],
       "tokens": {
@@ -382,33 +362,8 @@
       "recent_log": [
         {
           "ts": "2026-12-04T18:31:23.787Z",
-          "kind": "session_start",
-          "text": "session started"
-        },
-        {
-          "ts": "2026-12-04T18:31:24.507Z",
-          "kind": "turn",
-          "text": "turn · gpt-6.2-sol (high)"
-        },
-        {
-          "ts": "2026-12-04T18:31:42.997Z",
-          "kind": "tokens",
-          "text": "tokens 109,961 total (74,880 cached input)"
-        },
-        {
-          "ts": "2026-12-04T18:36:13.033Z",
-          "kind": "turn",
-          "text": "turn · gpt-6.2-sol (high)"
-        },
-        {
-          "ts": "2026-12-04T18:38:59.682Z",
-          "kind": "turn",
-          "text": "turn · gpt-6.2-sol (high)"
-        },
-        {
-          "ts": "2026-12-04T18:39:27.297Z",
-          "kind": "tokens",
-          "text": "tokens 1,282,863 total (1,199,360 cached input)"
+          "kind": "start",
+          "text": ""
         }
       ],
       "tokens": {

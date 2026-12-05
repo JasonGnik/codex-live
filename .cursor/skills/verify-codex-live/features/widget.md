@@ -6,11 +6,11 @@ The popup is a frameless shell on the desktop. It is on screen when the app open
 
 - `widget-open` shows the egg as soon as the popup loads, expanded, with launch at login on. The shell id is `lemon-pop` and `settings.json` has an empty bot-to-character map.
 - `widget-drag` drags from the egg and not from a button or a bot cell.
-- `widget-charm` collapses to an 84×100 charm and expands again. Dragging the charm does not expand it.
+- `widget-charm` collapses to an 84×100 charm and expands again. The count and the alert sit inside that window, on the lower right of the LCD. Dragging the charm does not expand it.
 - `widget-position` saves placement and logical position, and a reloaded popup is still the charm.
 - `widget-spaces` locks the macOS panel policy: always on top, every Space, full-screen auxiliary, status level.
 - `widget-shape` is a transparent window sized to the egg, with the screen inside the shell and the corner outside it.
-- `widget-resize` scales the egg from a corner grip, keeps the 400 by 500 ratio, and remembers the scale.
+- `widget-resize` scales the egg from a dotted corner grip. Hover shows the size, the drag keeps the 400 by 500 ratio, and the scale is remembered.
 - `widget-screen` double-clicks the LCD into a screen-only window that reflows wider than the shell LCD, and double-clicks back. The mode is remembered.
 - `widget-login` toggles launch at login and keeps the choice after a reload.
 

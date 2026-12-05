@@ -427,6 +427,6 @@ mod tests {
         let json = serde_json::to_string(&snap.agents).unwrap();
         assert!(!json.contains("do-not-read"));
         assert!(!json.contains("cache_creation"));
-        assert!(json.contains("Read") || main.recent_log.iter().any(|l| l.text == "Read"));
+        assert!(main.recent_log.iter().any(|l| l.kind == LogKind::Read));
     }
 }

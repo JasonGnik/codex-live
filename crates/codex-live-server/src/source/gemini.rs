@@ -439,6 +439,8 @@ mod tests {
         let json = serde_json::to_string(&snap.agents).unwrap();
         assert!(!json.contains("ping"));
         assert!(!json.contains("do-not-read"));
-        assert!(main.recent_log.iter().any(|l| l.text == "write_file"));
+        assert!(main.recent_log.iter().any(|l| l.kind == LogKind::Write));
+        let log = serde_json::to_string(&main.recent_log).unwrap();
+        assert!(!log.contains("write_file"), "{log}");
     }
 }

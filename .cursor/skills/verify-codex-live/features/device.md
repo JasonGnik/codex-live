@@ -1,6 +1,6 @@
 # Grokagatchi device
 
-The popup is the Grokagatchi shell. One table in `app/src/machine.ts` decides the page, the selection, and the footer hint for A, B, and C. Button C cycles Main, Sleeping, Friends, and Settings. Friends is shown and locked until GitHub is connected. There is no Log page. The main LCD lays bots out from `app/src/layout.ts`: one big card, two columns, a stack of three, a 2×2, a 3×3, then pages of nine. Needs-you and error bots sort to the top and never sleep. An empty phrase, step list, token line, or start time is left off the screen. Tiles, cots, and settings controls are clickable, and A, B, and C stay keyboard shortcuts. The shell stays transparent, motion follows the system setting, and a minimized charm pauses animation.
+The popup is the Grokagatchi shell. One table in `app/src/machine.ts` decides the page, the selection, and the footer hint for A, B, and C. Button C cycles Main, Sleeping, Friends, and Settings. Friends is shown and locked until GitHub is connected. The activity log sits under the bot page and is not a C stop. The main LCD lays bots out from `app/src/layout.ts`: one big card, two columns, a stack of three, a 2×2, a 3×3, then pages of nine. Needs-you and error bots sort to the top and never sleep. An empty phrase, step list, token line, or start time is left off the screen. Tiles, cots, and settings controls are clickable, and A, B, and C stay keyboard shortcuts. The shell stays transparent, motion follows the system setting, and a minimized charm pauses animation.
 
 ## Sub-features
 
@@ -8,7 +8,7 @@ The popup is the Grokagatchi shell. One table in `app/src/machine.ts` decides th
 - `device-nap` keeps finished bots off Main, keeps an error bot on Main, and lists the sleepers without that error.
 - `device-activity` shows the plain-English phrase and hides the raw command on the row.
 - `device-steps` shows the current plan step as a count and a label.
-- `device-time` shows how long the task has been running, and hides the time when the start field is empty.
+- `device-time` shows how long the task has been running. A minute under one reads just now or idle now, and a missing last activity hides the line.
 - `device-stuck` shows the worried face when a bot has been quiet.
 - `device-alerts` bounces a needs-you alert, acknowledges it from a button, and sends a notification that comes back after a reload.
 - `device-shells` cycles Lemon Pop, Smoke, and Pearl, and the choice survives a reload.
@@ -22,7 +22,8 @@ The popup is the Grokagatchi shell. One table in `app/src/machine.ts` decides th
 - `device-cycle` walks Main, Sleeping, Friends, and Settings with button C, the footer, and the keyboard, and never shows a log page or a hostname.
 - `device-click` opens a bot from its tile, a sleeper from its cot, and a shell or character from Settings, and the arrow, Enter, and Tab keys do the same jobs as A, B, and C.
 - `device-layout` checks the 1, 2, 3, 4, 9, and 12 bot grids, the page control, the empty main, a hidden scrollbar, no hostname, no raw event, and that an error bot is not on Sleeping.
-- `device-keys` checks every A/B/C row: Main with 2–9, 1, 10+, and nobody; the bot page with and without a next bot; Sleeping; Friends locked; and Settings. Each shown hint is fired from the footer, the key, or the button. A hidden hint is absent, and that key and button do nothing.
+- `device-keys` checks every A/B/C row: Main with 2–9, 1, 10+, and nobody; the bot page, where A moves the helper and B names that log; Sleeping; Friends locked; and Settings. Each shown hint is fired from the footer, the key, or the button. A hidden hint is absent, and that key and button do nothing.
+- `device-log` opens a log from the selected bot or helper. One page hides A. Two pages show Next page and wrap. A raw kind stays off the LCD, a line stops at 80 characters, and screen-only shows 15 lines with no pager. B names the parent bot. C opens Sleeping, and the dots stay on Main.
 
 ## How to get to it (user POV)
 
@@ -45,7 +46,7 @@ Preconditions:
 - **Nap.** Main does not contain MUSIC MAKERS or SMB OUTREACH. The nap strip shows an Error alert. One press of C shows both names. Two more presses return to Main.
 - **Activity.** The Dyson row's phrase includes "Running tests" and does not include the cargo command.
 - **Steps.** The same row reads "Step 3 of 5: Run the tests".
-- **Time.** The Dyson row includes "14m". Night Owl's cot has no minute count.
+- **Time.** The Dyson row includes "14m". Night Owl's cot reads idle now and has no minute count.
 - **Stuck.** Career Agent's sprite is `st-worried` and the row reads "Waiting for approval".
 - **Alerts.** A Needs you icon is visible. Button A clears it. After a reload the icon is back and the bridge `notes` include a body containing "Needs you".
 - **Shells.** Settings starts on Lemon Pop. B selects Smoke, a reload keeps Smoke, and two more presses return to Lemon Pop. The bridge `settings.shell` matches.
@@ -54,15 +55,16 @@ Preconditions:
 - **Friends.** `app/src/machine.ts` lists `["main", "sleeping", "friends", "settings"]`. The shell `data-pages` is `main sleeping friends settings`, four dots are drawn, and the LCD says Friends is locked. B selects the Connect GitHub row.
 - **Keys.** `device-keys` reads the footer on each A/B/C row and fires the shown hint from the footer, the keyboard, and the button. A hidden row has no hint, and A or B does not change the page.
 - **Cycle.** From Main, C shows SLEEPING, C shows the server box, and C returns to the rows. The LCD never shows a LOG heading.
-- **Clicks.** Clicking the second row opens its drill, and B back returns. ArrowRight, ArrowLeft, and Enter match A and B. Tab opens Sleeping, a cot opens that sleeper, and Tab opens Settings. A shell tile and a character row change the saved choice, and the character returns to where it started. Button A is not fully transparent.
-- **Omit.** Night Owl's cot does not say asleep, Idle, Thinking, or show a phrase, a time, or an alert.
+- **Clicks.** Clicking the second row opens its drill, and ◂ Main returns. ArrowRight, ArrowLeft, and Enter match A and B. Tab opens Sleeping, a cot opens that sleeper, and Tab opens Settings. A shell tile and a character row change the saved choice, and the character returns to where it started. Button A is not fully transparent.
+- **Log.** On Career Agent, B reads Open Career Agent log and the log hides A. The drafter row opens Open drafter log and B reads Back to Career Agent. C shows SLEEPING. Dyson's log shows 10 lines, Next page (2/2), then page 2, and A wraps to 1/2. The LCD has no raw kind, no hostname, and no 81st character of a capped line. Screen-only shows 15 lines and no pager. Music Makers reads Finished, and Night Owl reads Starting up….
+- **Omit.** Night Owl's cot does not say asleep, Idle, Thinking, or show an invented phrase. A recent last activity reads idle now.
 - **Sprites.** `app/src/sprites.json` has the 13 keys in pool order. On this machine they match `design/sprites/sprites.json` and `design/tamagotchi/characters/sprites.json`.
 - **Still.** The Redwood RAG sprite element is still connected after 1500ms. A working sprite's body animation is `bobw`.
 - **Pause.** Collapsing adds `paused` on the body and the charm sprite's animation play state is `paused`. Opening the charm removes `paused`.
 
 ## Gotchas
 
-- Friends is in the cycle and stays locked until the feed says GitHub is connected. Connect GitHub does not unlock it. There is no Log page. The server URL is only in the Advanced window.
+- Friends is in the cycle and stays locked until the feed says GitHub is connected. Connect GitHub does not unlock it. The log is not a C-cycle page. The server URL is only in the Advanced window.
 - An empty string from the feed is hidden. Do not substitute "asleep", "Idle", or an em dash.
 - The working bob, the worried tremble, and the alert bounce are idle loops. Every other animation waits for a data change. The charm pauses all of them, including the idle loops.
 - Shell ids are `lemon-pop`, `smoke`, and `bubble`. The Pearl label is the display name of `bubble`.

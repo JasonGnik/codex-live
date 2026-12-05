@@ -376,11 +376,12 @@ fn to_agent(
         plain_activity,
         steps,
         attention,
-        recent_log: c
-            .rollout
-            .as_ref()
-            .map(|r| r.log.clone())
-            .unwrap_or_default(),
+        recent_log: crate::phrase::activity_log(
+            c.rollout
+                .as_ref()
+                .map(|r| r.log.clone())
+                .unwrap_or_default(),
+        ),
         tokens: tokens(row, c.rollout.as_ref()),
         model: row
             .model
