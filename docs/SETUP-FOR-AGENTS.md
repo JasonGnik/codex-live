@@ -13,6 +13,8 @@ The server is `codex-live-server`. It is read-only. It binds `127.0.0.1:8787` an
 - Do not ask the human for a Tailscale auth key. The login URL is the one-time step.
 - Root is not required. Do not use sudo. systemd is not required.
 
+Anyone on the same tailnet can read the feed. Serve is HTTPS on the tailnet (port 443) and forwards to `127.0.0.1:8787`. The default policy allows every device on the tailnet. To tighten that later, edit https://login.tailscale.com/admin/acls so this machine is not part of an allow-everyone grant, and add a grant for the laptop's user on `tcp:443`. A narrower grant does not override a broader one that remains. Grant syntax is https://tailscale.com/docs/reference/syntax/grants .
+
 ## Steps
 
 1. Confirm you are on the Linux computer where the agents run. `git`, `curl`, `python3`, and `tar` need to be on `PATH`. Rust is not required once a `v*` release exists. Until that tag is published, the script builds from source and needs Rust 1.85 or newer. Install it with rustup, then re-run:
@@ -116,6 +118,8 @@ Open the app, go to Settings, then Advanced. Paste this URL into Server URL, pre
 
 `<tailnet_url>`
 
+Anyone on your tailnet can open this feed. To limit it to yourself later, edit the tailnet policy so this machine is not in an allow-everyone grant, and grant only your user `tcp:443` on it: https://login.tailscale.com/admin/acls
+
 ---
 
 When they ask you to sign the server in again, run `bash scripts/install-server.sh --force-reauth` and send the new `login_url`. That flag is `tailscale up --force-reauth` against the userspace daemon this script installed. Do not invoke a system `tailscale` binary, and do not pass an auth key.
@@ -184,9 +188,9 @@ If no `v*` tag has been published yet, the script builds with `cargo` (Rust 1.85
 
 ## How the script decides
 
-OS and CPU detection is only in `scripts/platform.sh`. The release asset name is `codex-live-server-<rust-target>`, for example `codex-live-server-x86_64-unknown-linux-gnu` and `codex-live-server-aarch64-unknown-linux-gnu`.
+OS and CPU detection is only in `scripts/platform.sh`. The release asset name is `codex-live-server-<rust-target>`, for example `codex-live-server-x86_64-unknown-linux-gnu` and `codex-live-server-aarch64-unknown-linux-gnu`. The script checks that asset against `SHA256SUMS` from the same release before it marks the file executable or runs it. `--release-base` has to be `https://`.
 
-Tailscale is the official static tarball from `pkgs.tailscale.com`, run as the current user:
+Tailscale is a pinned official static tarball from `pkgs.tailscale.com`, checked against `tailscale_<version>_<arch>.tgz.sha256` before it is unpacked, and run as the current user:
 
 ```bash
 tailscaled --tun=userspace-networking --state=... --socket=... --statedir=...

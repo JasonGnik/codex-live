@@ -1268,6 +1268,13 @@ function checkSetup(ctx) {
   }
   if (/curl -fL(\s|$)/.test(install)) throw new Error("curl progress meter can land on stderr");
   if (!install.includes("curl -fsSL")) throw new Error("downloads are not silent");
+  if (!install.includes("SHA256SUMS")) throw new Error("install-server.sh does not verify SHA256SUMS");
+  if (!install.includes("checksum mismatch")) throw new Error("install-server.sh does not refuse a bad checksum");
+  if (!install.includes("refusing http release base")) throw new Error("http release base is accepted");
+  if (!install.includes("TAILSCALE_VERSION=")) throw new Error("tailscale version is not pinned");
+  if (!install.includes(".tgz.sha256")) throw new Error("tailscale tarball checksum is not checked");
+  if (!install.includes("umask 077")) throw new Error("installer does not set a private umask");
+  if (!install.includes('chmod 700 "$GROKAGATCHI_STATE"')) throw new Error("state directory is not mode 700");
   if (!runtime.includes("LoginName") || !runtime.includes("account=")) {
     throw new Error("status does not print the Tailscale login name");
   }
@@ -1296,7 +1303,7 @@ function checkSetup(ctx) {
   if (!smoke.includes("install-server.sh") || !smoke.includes("--no-tunnel")) {
     throw new Error("smoke-install.sh does not run install-server.sh --no-tunnel");
   }
-  for (const phrase of ["python3 is required", "pass --tunnel", "refusing to remove", "pid_under_state", "tighten_tailscale_socket"]) {
+  for (const phrase of ["python3 is required", "pass --tunnel", "refusing to remove", "pid_under_state", "tighten_tailscale_socket", "checksum mismatch", "refusing http release base"]) {
     if (!smoke.includes(phrase)) throw new Error(`smoke-install.sh does not check ${phrase}`);
   }
   const ci = fs.readFileSync(path.join(repo, ".github", "workflows", "ci.yml"), "utf8");
@@ -1309,6 +1316,23 @@ function checkSetup(ctx) {
   }
   if (!release.includes("codex-live-server-${{ matrix.target }}")) {
     throw new Error("release.yml does not give each server binary its own asset name");
+  }
+  if (!release.includes("permissions:\n  contents: read\n")) {
+    throw new Error("release.yml does not default to contents: read");
+  }
+  if ([...release.matchAll(/contents: write/g)].length !== 1) {
+    throw new Error("release.yml grants contents: write more than once");
+  }
+  const releaseJob = release.search(/\n {2}release:\n/);
+  const writeAt = release.indexOf("contents: write");
+  if (releaseJob < 0 || writeAt < releaseJob) {
+    throw new Error("contents: write is not limited to the release job");
+  }
+  if (!release.includes("SHA256SUMS")) throw new Error("release.yml does not publish SHA256SUMS");
+  const uses = [...release.matchAll(/^\s*- uses:\s*(\S+)/gm)].map((match) => match[1]);
+  if (uses.length < 5) throw new Error("release.yml is missing actions");
+  for (const use of uses) {
+    if (!/@[0-9a-f]{40}$/.test(use)) throw new Error(`release.yml action is not pinned by commit: ${use}`);
   }
   return "agent install scripts; container smoke; per-target server assets";
 }
