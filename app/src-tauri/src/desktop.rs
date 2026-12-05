@@ -7,6 +7,15 @@
 use crate::window::{self, DesktopPolicy, Frame, WindowChrome};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, WebviewWindow, Window};
 
+// `panel!` resolves these traits at this call site: `NSObjectProtocol` for the
+// class, `ClassType::class` for the AppKit types, and `Message::retain` for the delegate.
+#[cfg(target_os = "macos")]
+use tauri::Manager;
+#[cfg(target_os = "macos")]
+use tauri_nspanel::objc2::{ClassType, Message};
+#[cfg(target_os = "macos")]
+use tauri_nspanel::objc2_foundation::NSObjectProtocol;
+
 pub fn initial_origin(window: &WebviewWindow, frame: Frame) -> Option<(i32, i32)> {
     let monitor = window.primary_monitor().ok().flatten()?;
     let scale = monitor.scale_factor();
@@ -161,10 +170,6 @@ fn hide_panel(window: &WebviewWindow) -> bool {
     panel.hide();
     true
 }
-
-// `panel!` expands to `impl NSObjectProtocol` and looks that trait up here.
-#[cfg(target_os = "macos")]
-use tauri_nspanel::objc2_foundation::NSObjectProtocol;
 
 #[cfg(target_os = "macos")]
 tauri_nspanel::panel! {
