@@ -34,7 +34,7 @@ let quit = false;
 let retries = 0;
 
 // Stand-in for app/src-tauri/src/window.rs. Same fields, same default: expanded, unplaced, login on.
-const FRAMES = { expanded: { width: 480, height: 720 }, collapsed: { width: 56, height: 56 } };
+const FRAMES = { expanded: { width: 400, height: 500 }, collapsed: { width: 72, height: 92 } };
 let placement = "expanded";
 /** @type {number | null} */
 let originX = null;
@@ -62,9 +62,12 @@ const DEFAULT_SHELL = "lemon-pop";
 let shellId = DEFAULT_SHELL;
 /** @type {Record<string, string>} */
 let characters = {};
+let notifications = true;
+/** @type {{ title: string, body: string }[]} */
+let notes = [];
 
 function settingsSnapshot() {
-  return { shell: shellId, characters };
+  return { shell: shellId, characters, notifications };
 }
 
 /** @type {import("./domain.mjs").FeedSnapshot} */
@@ -151,7 +154,7 @@ function bump() {
   poke();
 }
 
-let recent = false;
+let recent = true;
 
 function eventsPath() {
   return recent ? "/events?delta=true" : "/events?delta=true&active=true";
@@ -286,6 +289,7 @@ createServer((req, res) => {
       retries,
       window: { ...windowSnapshot(), drags, fits },
       settings: settingsSnapshot(),
+      notes,
     });
     return;
   }
@@ -332,6 +336,17 @@ createServer((req, res) => {
         return send(res, 200, { result: recent });
       }
       if (cmd === "get_settings") return send(res, 200, { result: settingsSnapshot() });
+      if (cmd === "set_appearance") {
+        const body = args.settings && typeof args.settings === "object" ? args.settings : args;
+        if (typeof body.shell === "string" && body.shell.trim()) shellId = body.shell.trim();
+        if (body.characters && typeof body.characters === "object") characters = body.characters;
+        if (typeof body.notifications === "boolean") notifications = body.notifications;
+        return send(res, 200, { result: settingsSnapshot() });
+      }
+      if (cmd === "notify") {
+        notes.push({ title: String(args.title ?? ""), body: String(args.body ?? "") });
+        return send(res, 200, { result: null });
+      }
       if (cmd === "window_state") return send(res, 200, { result: windowSnapshot() });
       if (cmd === "set_placement") {
         const next = args.placement === "collapsed" ? "collapsed" : "expanded";

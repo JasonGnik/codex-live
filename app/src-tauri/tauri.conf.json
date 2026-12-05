@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Codex Live",
+  "productName": "Grokagatchi",
   "version": "0.1.0",
-  "identifier": "dev.jasongnik.codexlive",
+  "identifier": "dev.jasongnik.grokagatchi",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1420",
@@ -14,9 +14,9 @@
     "windows": [
       {
         "label": "main",
-        "title": "Codex Live",
-        "width": 480,
-        "height": 720,
+        "title": "Grokagatchi",
+        "width": 400,
+        "height": 500,
         "resizable": false,
         "decorations": false,
         "transparent": true,

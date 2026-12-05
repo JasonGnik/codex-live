@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "updated_at": "2026-12-04T21:50:00.000Z",
   "updated_at_ms": 1796421000000,
   "weekly_limit_percent": 94.0,
@@ -63,6 +63,9 @@
       "nickname": null,
       "state": "done",
       "current_activity": "finished",
+      "plain_activity": "Finished",
+      "steps": [],
+      "attention": "finished",
       "recent_log": [
         {
           "ts": "2026-12-04T21:41:43.320Z",
@@ -116,6 +119,9 @@
       "nickname": "Epicurus",
       "state": "done",
       "current_activity": "finished",
+      "plain_activity": "Finished",
+      "steps": [],
+      "attention": "finished",
       "recent_log": [],
       "tokens": {
         "cached_input": 0,
@@ -150,6 +156,9 @@
       "nickname": "Helmholtz",
       "state": "done",
       "current_activity": "finished",
+      "plain_activity": "Finished",
+      "steps": [],
+      "attention": "finished",
       "recent_log": [],
       "tokens": {
         "cached_input": 0,
@@ -184,6 +193,9 @@
       "nickname": null,
       "state": "done",
       "current_activity": "finished",
+      "plain_activity": "Finished",
+      "steps": [],
+      "attention": "finished",
       "recent_log": [],
       "tokens": {
         "cached_input": 0,
@@ -220,6 +232,9 @@
       "nickname": "James",
       "state": "done",
       "current_activity": "finished",
+      "plain_activity": "Finished",
+      "steps": [],
+      "attention": "finished",
       "recent_log": [],
       "tokens": {
         "cached_input": 0,
@@ -254,6 +269,9 @@
       "nickname": null,
       "state": "done",
       "current_activity": "finished",
+      "plain_activity": "Finished",
+      "steps": [],
+      "attention": "finished",
       "recent_log": [
         {
           "ts": "2026-12-04T20:02:01.844Z",
@@ -304,6 +322,9 @@
       "nickname": null,
       "state": "done",
       "current_activity": "finished",
+      "plain_activity": "Finished",
+      "steps": [],
+      "attention": "finished",
       "recent_log": [],
       "tokens": {
         "cached_input": 0,
@@ -340,6 +361,9 @@
       "nickname": "Mencius",
       "state": "done",
       "current_activity": "finished",
+      "plain_activity": "Finished",
+      "steps": [],
+      "attention": "finished",
       "recent_log": [
         {
           "ts": "2026-12-04T18:31:23.787Z",
@@ -405,6 +429,9 @@
       "nickname": null,
       "state": "done",
       "current_activity": "finished",
+      "plain_activity": "Finished",
+      "steps": [],
+      "attention": "finished",
       "recent_log": [],
       "tokens": {
         "cached_input": 0,
@@ -439,6 +466,9 @@
       "nickname": null,
       "state": "done",
       "current_activity": "finished",
+      "plain_activity": "Finished",
+      "steps": [],
+      "attention": "finished",
       "recent_log": [],
       "tokens": {
         "cached_input": 0,
@@ -473,6 +503,9 @@
       "nickname": null,
       "state": "done",
       "current_activity": "finished",
+      "plain_activity": "Finished",
+      "steps": [],
+      "attention": "finished",
       "recent_log": [],
       "tokens": {
         "cached_input": 0,
@@ -507,6 +540,9 @@
       "nickname": null,
       "state": "done",
       "current_activity": "finished",
+      "plain_activity": "Finished",
+      "steps": [],
+      "attention": "finished",
       "recent_log": [],
       "tokens": {
         "cached_input": 0,

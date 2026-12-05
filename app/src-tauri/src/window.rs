@@ -81,15 +81,15 @@ pub enum Placement {
 impl Placement {
     pub fn frame(self) -> Frame {
         match self {
-            // The placeholder egg. The shell CSS uses the same width and height,
-            // which `window_state` reports, so the window and the drawing stay one size.
+            // The Tamagotchi shell is 400×500. The charm is 72×92. CSS uses the same
+            // numbers, and `window_state` reports them, so the window and the drawing match.
             Placement::Expanded => Frame {
-                width: 480,
-                height: 720,
+                width: 400,
+                height: 500,
             },
             Placement::Collapsed => Frame {
-                width: 56,
-                height: 56,
+                width: 72,
+                height: 92,
             },
         }
     }
@@ -210,8 +210,8 @@ pub fn clamp_frame(width: f64, height: f64) -> (f64, f64) {
         return (frame.width as f64, frame.height as f64);
     }
     (
-        width.clamp(56.0, 900.0).round(),
-        height.clamp(56.0, 1200.0).round(),
+        width.clamp(72.0, 900.0).round(),
+        height.clamp(72.0, 1200.0).round(),
     )
 }
 
@@ -254,19 +254,19 @@ mod tests {
         assert_eq!(
             Placement::Expanded.frame(),
             Frame {
-                width: 480,
-                height: 720
+                width: 400,
+                height: 500
             }
         );
         assert_eq!(
             Placement::Collapsed.frame(),
             Frame {
-                width: 56,
-                height: 56
+                width: 72,
+                height: 92
             }
         );
         let snap = WindowChrome::default().snapshot();
-        assert_eq!((snap.width, snap.height), (480, 720));
+        assert_eq!((snap.width, snap.height), (400, 500));
         assert!(snap.launch_at_login);
         assert_eq!(snap.placement, Placement::Expanded);
         assert_eq!((snap.x, snap.y), (None, None));
@@ -295,15 +295,15 @@ mod tests {
         save_path(&path, &chrome).unwrap();
         let loaded = load_path(&path);
         assert_eq!(loaded, chrome);
-        assert_eq!(loaded.snapshot().width, 56);
+        assert_eq!(loaded.snapshot().width, 72);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn clamp_rejects_nonsense() {
-        assert_eq!(clamp_frame(480.2, 719.6), (480.0, 720.0));
-        assert_eq!(clamp_frame(10.0, 9_999.0), (56.0, 1200.0));
-        assert_eq!(clamp_frame(f64::NAN, 10.0), (480.0, 720.0));
+        assert_eq!(clamp_frame(400.2, 499.6), (400.0, 500.0));
+        assert_eq!(clamp_frame(10.0, 9_999.0), (72.0, 1200.0));
+        assert_eq!(clamp_frame(f64::NAN, 10.0), (400.0, 500.0));
     }
 
     /// The integers `apply_panel` passes to AppKit are the ones `fullscreen_policy` locks.

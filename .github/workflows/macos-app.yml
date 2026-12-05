@@ -33,7 +33,7 @@ jobs:
         run: npm run tauri build -- --target aarch64-apple-darwin --bundles app,dmg
       - uses: actions/upload-artifact@v4
         with:
-          name: codex-live-macos-aarch64
+          name: grokagatchi-macos-aarch64
           if-no-files-found: error
           retention-days: 14
           path: |

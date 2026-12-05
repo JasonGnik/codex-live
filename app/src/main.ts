@@ -6,15 +6,14 @@ import "./app.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { applyChrome, type WindowState } from "./chrome";
+import { device as fresh, reduce, type Device, type Input } from "./machine";
 import { duration, type Config, type FeedSnapshot } from "./model";
-import { DEFAULT_SHELL_ID, installShell, paintCharm, resolveShell, type LocalSettings } from "./shell";
-import { drillView, mainView, offlineView, settingsView, type Sections } from "./view";
+import { DEFAULT_SHELL_ID, installShell, paintCharm, type LocalSettings } from "./shell";
+import { alertKey, applyEdit, deviceView, idsFor, offlineView, type ScreenInput } from "./view";
 
-type Route = { kind: "main" } | { kind: "drill"; id: string } | { kind: "settings" };
-
-const device = document.getElementById("device")!;
-let appearance: LocalSettings = { shell: DEFAULT_SHELL_ID, characters: {} };
-installShell(device, resolveShell(appearance.shell));
+const deviceEl = document.getElementById("device")!;
+let appearance: LocalSettings = { shell: DEFAULT_SHELL_ID, characters: {}, notifications: true };
+installShell(deviceEl, appearance.shell);
 const root = document.getElementById("app")!;
 let snap: FeedSnapshot | undefined;
 let config: Config = { servers: [] };
@@ -23,103 +22,155 @@ let chrome: WindowState = {
   x: null,
   y: null,
   launch_at_login: true,
-  width: 480,
-  height: 720,
+  width: 400,
+  height: 500,
 };
-let route: Route = { kind: "main" };
-let recent = false;
+let ui: Device = fresh();
 let settingsError = "";
 let visible = !document.hidden;
-/** Set when a charm press turned into a drag, so the click does not expand it. */
 let charmDragged = false;
-const seen = new Map<string, number>();
+const acked = new Set<string>();
+const notified = new Set<string>();
 
-function observe(s: FeedSnapshot) {
-  if (!s.summary) return;
-  // Agents in the first summary we ever see are not "new"; later arrivals get the spawn pop.
-  const at = seen.size ? Date.now() : -Infinity;
-  for (const a of s.summary.agents) if (!seen.has(a.id)) seen.set(a.id, at);
+const ALERT_WORD = { finished: "Finished", error: "Error", needs_you: "Needs you" } as const;
+
+function ticking() {
+  return visible && chrome.placement === "expanded" && !document.hidden;
+}
+
+function syncPause() {
+  document.body.classList.toggle("paused", !ticking());
 }
 
 let shown = { mode: "", keys: "" };
 let cache = new Map<string, string>();
 
-/** Rebuilds the screen when its set of sections changes, otherwise patches changed sections only. */
-function patch(mode: string, sections: Sections) {
+function patch(mode: string, sections: Record<string, string>) {
   const keys = Object.keys(sections).join("|");
   if (mode !== shown.mode || keys !== shown.keys) {
     root.className = `screen ${mode}`;
     root.innerHTML = Object.entries(sections)
-      .map(([k, html]) => `<div data-sec="${k}" style="display:contents">${html}</div>`)
+      .map(([key, html]) => `<div data-sec="${key}" style="display:contents">${html}</div>`)
       .join("");
     if (mode !== shown.mode) window.scrollTo(0, 0);
     shown = { mode, keys };
     cache = new Map(Object.entries(sections));
     return;
   }
-  for (const [k, html] of Object.entries(sections)) {
-    if (cache.get(k) === html) continue;
-    root.querySelector(`[data-sec="${CSS.escape(k)}"]`)!.innerHTML = html;
-    cache.set(k, html);
+  for (const [key, html] of Object.entries(sections)) {
+    if (cache.get(key) === html) continue;
+    const node = root.querySelector(`[data-sec="${CSS.escape(key)}"]`);
+    if (!node) continue;
+    node.innerHTML = html;
+    cache.set(key, html);
   }
 }
 
+function screen(): ScreenInput {
+  return {
+    device: ui,
+    appearance,
+    launchAtLogin: chrome.launch_at_login,
+    servers: config.servers,
+    settingsError,
+    acked,
+    now: Date.now(),
+  };
+}
+
 function render() {
-  if (!visible || !snap) return;
-  if (route.kind === "settings") {
-    patch("settings", settingsView(snap, config.servers, settingsError, chrome.launch_at_login));
-  } else if (snap.status === "offline" || !snap.summary) {
-    patch("offline", offlineView(snap));
-  } else if (route.kind === "drill") {
-    const d = drillView(snap, route.id);
-    if (!d) {
-      route = { kind: "main" };
-      return render();
-    }
-    patch("drill", d);
-  } else {
-    patch("main", mainView(snap, { now: Date.now(), seen, recent }));
+  syncPause();
+  paintCharm(snap, appearance.characters);
+  if (!ticking() || !snap) return;
+  if (ui.page === "settings") patch("settings", deviceView(snap, screen()).sections);
+  else if (snap.status === "offline" || !snap.summary) patch("offline", offlineView(snap));
+  else {
+    const view = deviceView(snap, screen());
+    patch(view.mode, view.sections);
   }
   tick();
+  void announce();
 }
 
 function tick() {
   const now = Date.now();
-  for (const el of root.querySelectorAll<HTMLElement>("[data-since]"))
-    el.textContent = duration(now - Number(el.dataset.since));
   for (const el of root.querySelectorAll<HTMLElement>("[data-until]")) {
     const left = Number(el.dataset.until) - now;
     el.textContent = left > 0 ? duration(left) : "now";
   }
 }
 
-function setVisible(v: boolean) {
-  visible = v;
-  document.body.classList.toggle("paused", !v);
-  if (v) render();
+function ack() {
+  if (!snap?.summary) return;
+  for (const agent of snap.summary.agents) {
+    const key = alertKey(agent);
+    if (key) acked.add(key);
+  }
 }
 
-function go(r: Route) {
-  route = r;
+async function announce() {
+  if (!snap?.summary || appearance.notifications === false) return;
+  for (const agent of snap.summary.agents) {
+    const key = alertKey(agent);
+    if (!key || notified.has(key)) continue;
+    notified.add(key);
+    const word = ALERT_WORD[agent.attention as keyof typeof ALERT_WORD];
+    if (!word) continue;
+    try {
+      await invoke("notify", { title: "Grokagatchi", body: `${agent.bot}: ${word}` });
+    } catch {
+      // A desktop without the plugin still shows the on-screen alert.
+    }
+  }
+}
+
+function press(input: Input) {
+  ack();
+  const step = reduce(ui, input, idsFor(snap, ui, appearance));
+  ui = step.device;
+  if (step.edit) {
+    appearance = applyEdit(appearance, snap, ui, step.edit);
+    installShell(deviceEl, appearance.shell);
+    void invoke<LocalSettings>("set_appearance", { settings: appearance })
+      .then((saved) => {
+        appearance = { ...appearance, ...saved };
+      })
+      .catch((err) => {
+        settingsError = String(err);
+        render();
+      });
+  }
+  settingsError = input === "page" || input === "home" ? "" : settingsError;
+  render();
+}
+
+function goSettings() {
+  ui = { page: "settings", index: 0, drill: null };
   settingsError = "";
   render();
 }
 
-root.addEventListener("click", async (e) => {
-  const t = e.target as HTMLElement;
-  const nav = t.closest<HTMLElement>("[data-nav]")?.dataset.nav;
-  if (nav) return go(nav === "settings" ? { kind: "settings" } : { kind: "main" });
-  const act = t.closest<HTMLElement>("[data-act]")?.dataset.act;
+function goMain() {
+  ui = { page: "main", index: 0, drill: null };
+  settingsError = "";
+  render();
+}
+
+document.addEventListener("click", async (event) => {
+  const target = event.target as HTMLElement;
+  if (target.closest("#charm")) return;
+  const nav = target.closest<HTMLElement>("[data-nav]")?.dataset.nav;
+  if (nav === "settings") return goSettings();
+  if (nav === "main") return goMain();
+  const act = target.closest<HTMLElement>("[data-act]")?.dataset.act;
+  if (act === "collapse" || act === "expand") return;
   if (act === "retry") return invoke("retry_now");
   if (act === "quit") return invoke("quit");
-  if (act === "recent") {
-    recent = !recent;
-    await invoke("set_recent", { recent });
-    render();
-    return;
-  }
+  if (act === "next") return press("next");
+  if (act === "open") return press("open");
+  if (act === "page") return press("page");
   if (act === "login") {
-    const enabled = t.closest<HTMLElement>("[data-act=login]")?.getAttribute("aria-pressed") !== "true";
+    const enabled = target.closest<HTMLElement>("[data-act=login]")?.getAttribute("aria-pressed") !== "true";
     try {
       chrome = await invoke<WindowState>("set_launch_at_login", { enabled });
       applyChrome(chrome);
@@ -130,70 +181,135 @@ root.addEventListener("click", async (e) => {
     render();
     return;
   }
+  if (act === "notify") {
+    appearance = { ...appearance, notifications: appearance.notifications === false };
+    installShell(deviceEl, appearance.shell);
+    try {
+      appearance = { ...appearance, ...(await invoke<LocalSettings>("set_appearance", { settings: appearance })) };
+      settingsError = "";
+    } catch (err) {
+      settingsError = String(err);
+    }
+    render();
+    return;
+  }
   if (act === "save") {
-    const text = (document.getElementById("servers") as HTMLTextAreaElement).value;
+    const text = (document.getElementById("servers") as HTMLTextAreaElement | null)?.value ?? "";
     try {
       config = await invoke<Config>("set_servers", { servers: text.split("\n") });
-      go({ kind: "main" });
+      goMain();
     } catch (err) {
       settingsError = String(err);
       render();
     }
     return;
   }
-  const id = t.closest<HTMLElement>("[data-id]")?.dataset.id;
-  if (id && route.kind !== "settings") go({ kind: "drill", id });
+  if (act) return;
+  const id = target.closest<HTMLElement>("[data-id]")?.dataset.id;
+  if (id && ui.page !== "settings" && snap?.summary) {
+    const ids = idsFor(snap, ui, appearance);
+    const index = ids.indexOf(id);
+    ui = { ...ui, drill: id, index: index >= 0 ? index : ui.index };
+    render();
+  }
 });
 
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && route.kind !== "main") go({ kind: "main" });
+document.addEventListener("keydown", (event) => {
+  const typing = (event.target as HTMLElement).closest("textarea, input");
+  if (event.key === "Escape") {
+    event.preventDefault();
+    void place("collapsed");
+    return;
+  }
+  if (typing && event.key !== "Tab") return;
+  if (event.key === "ArrowRight") {
+    event.preventDefault();
+    press("next");
+  } else if (event.key === "ArrowLeft") {
+    event.preventDefault();
+    press("prev");
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    press("open");
+  } else if (event.key === "Tab" || event.key === "l" || event.key === "L") {
+    event.preventDefault();
+    press("page");
+  }
 });
-document.addEventListener("visibilitychange", () => setVisible(!document.hidden));
+
+let holdTimer = 0;
+let held = false;
+document.addEventListener("pointerdown", (event) => {
+  const act = (event.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
+  if (act !== "page" && act !== "open") return;
+  held = false;
+  window.clearTimeout(holdTimer);
+  holdTimer = window.setTimeout(() => {
+    held = true;
+    if (act === "page") press("home");
+    else press("prev");
+  }, 600);
+});
+document.addEventListener("pointerup", () => window.clearTimeout(holdTimer));
+document.addEventListener(
+  "click",
+  (event) => {
+    if (!held) return;
+    held = false;
+    event.preventDefault();
+    event.stopPropagation();
+  },
+  true,
+);
+
+document.addEventListener("visibilitychange", () => {
+  visible = !document.hidden;
+  render();
+});
 
 const BLOCK_DRAG = "button, a, input, textarea, select, [data-tauri-drag-region='false'], [data-id]";
 
 document.addEventListener(
   "mousedown",
-  (e) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement;
+  (event) => {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement;
     if (target.closest("#charm")) return;
     if (target.closest(BLOCK_DRAG)) return;
     if (!target.closest("[data-tauri-drag-region]")) return;
-    e.preventDefault();
-    e.stopPropagation();
+    event.preventDefault();
+    event.stopPropagation();
     void invoke("drag_window");
   },
   true,
 );
 
 let charmPress: { x: number; y: number; moved: boolean } | null = null;
-document.addEventListener("mousedown", (e) => {
-  if (e.button !== 0) return;
-  const target = e.target as HTMLElement;
-  if (!target.closest("#charm")) return;
-  charmPress = { x: e.clientX, y: e.clientY, moved: false };
+document.addEventListener("mousedown", (event) => {
+  if (event.button !== 0) return;
+  if (!(event.target as HTMLElement).closest("#charm")) return;
+  charmPress = { x: event.clientX, y: event.clientY, moved: false };
 });
-document.addEventListener("mousemove", (e) => {
+document.addEventListener("mousemove", (event) => {
   if (!charmPress || charmPress.moved) return;
-  if (Math.hypot(e.clientX - charmPress.x, e.clientY - charmPress.y) < 5) return;
+  if (Math.hypot(event.clientX - charmPress.x, event.clientY - charmPress.y) < 5) return;
   charmPress.moved = true;
   charmDragged = true;
   void invoke("drag_window");
 });
-document.addEventListener("mouseup", (e) => {
-  const press = charmPress;
+document.addEventListener("mouseup", (event) => {
+  const pressAt = charmPress;
   charmPress = null;
-  if (!press || press.moved) return;
-  if ((e.target as HTMLElement).closest("#charm")) void place("expanded");
+  if (!pressAt || pressAt.moved) return;
+  if ((event.target as HTMLElement).closest("#charm")) void place("expanded");
 });
 document.addEventListener(
   "click",
-  (e) => {
-    const target = e.target as HTMLElement;
+  (event) => {
+    const target = event.target as HTMLElement;
     if (target.closest("#charm") && charmDragged) {
-      e.preventDefault();
-      e.stopPropagation();
+      event.preventDefault();
+      event.stopPropagation();
       charmDragged = false;
       return;
     }
@@ -205,7 +321,6 @@ document.addEventListener(
 async function place(placement: WindowState["placement"]) {
   chrome = await invoke<WindowState>("set_placement", { placement });
   applyChrome(chrome);
-  paintCharm(snap);
   render();
   await fit();
 }
@@ -218,14 +333,16 @@ async function fit() {
 }
 
 async function start() {
+  document.title = "Grokagatchi";
   applyChrome(chrome);
-  await listen<FeedSnapshot>("feed", (e) => {
-    snap = e.payload;
-    observe(snap);
-    paintCharm(snap);
+  await listen<FeedSnapshot>("feed", (event) => {
+    snap = event.payload;
     render();
   });
-  await listen<boolean>("popup-visible", (e) => setVisible(e.payload));
+  await listen<boolean>("popup-visible", (event) => {
+    visible = event.payload;
+    render();
+  });
   try {
     chrome = await invoke<WindowState>("window_state");
     applyChrome(chrome);
@@ -233,20 +350,19 @@ async function start() {
     // The shell still shows. A missing command must not leave the widget blank.
   }
   try {
-    appearance = await invoke<LocalSettings>("get_settings");
-    installShell(device, resolveShell(appearance.shell));
+    const saved = await invoke<LocalSettings>("get_settings");
+    appearance = { ...saved, notifications: saved.notifications ?? true, characters: saved.characters ?? {} };
+    installShell(deviceEl, appearance.shell);
   } catch {
-    // The placeholder shell stays. A missing settings file must not blank the LCD.
+    // Lemon Pop stays. A missing settings file must not blank the LCD.
   }
   config = await invoke<Config>("get_config");
-  if (!snap) {
-    snap = await invoke<FeedSnapshot>("feed_snapshot");
-    observe(snap);
-  }
-  paintCharm(snap);
+  if (!snap) snap = await invoke<FeedSnapshot>("feed_snapshot");
   render();
   await fit();
-  setInterval(() => visible && tick(), 1000);
+  window.setInterval(() => {
+    if (ticking()) tick();
+  }, 1000);
 }
 
 start();

@@ -25,12 +25,12 @@ Preconditions:
 
 - **States and sprites.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive playground`. The screen shows the tags WORKING, THINKING, and IDLE, and no DONE or ERROR lead tag. Every `svg.spr` has `viewBox` `0 0 12 12`. The classes on screen are `st-working`, `st-thinking`, `st-idle`, and `st-done`. `st-error` is not on this screen.
 - **Sub-agents.** The same drive finds explorer, worker-1, and worker-2 in `.sublab`, matching nicknames in `GET /summary`. The count under each name has no `$`.
-- **Weekly limit.** The limit row shows `WEEKLY LIMIT` plus the rounded percent from the summary, the reset formatted in America/Chicago with a `CT` suffix, and a countdown that matches the reset epoch. The lit segments are 40 times that percent.
+- **Weekly limit.** The energy line shows the percent left and the percent used, the reset formatted in America/Chicago with a `CT` suffix, and a countdown that matches the reset epoch. The lit pellets are the percent left divided by 10, rounded.
 - **Live update.** The footer text changes without a reload, the badge still reads LIVE, and the evidence gains `playground.png` and `playground.txt`.
 
 ## Gotchas
 
-- Done and error leads are older than the active window in the demo, so they appear after SHOW RECENT. That toggle is `active-recent`, not this drive.
+- Done and error leads are asleep in the demo, so they appear on the nap zone. That page is `active-recent`, not this drive.
 - `samples/summary.fixtures.json` is every agent `done`. Driving the playground against it does not cover the states. The drive SKIP lines say to launch `--sample demo`.
 - The footer clock is the observable that a new summary arrived. Wait for the text to change. Do not sleep a fixed three seconds and assume the demo ticked.
 - The Linux drive renders the Vite webview. The macOS tray, the missing Dock icon, and hide-on-blur are a different entry point and this map does not cover them.

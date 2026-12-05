@@ -117,6 +117,9 @@ function demo(step) {
     const a = {
       id, parent_id: null, provider: "codex", bot, nickname: null, state,
       current_activity: { working: "running exec_command: cargo test", thinking: "reasoning", idle: "idle for 3m", done: "finished", error: "error: exit 101" }[state],
+      plain_activity: { working: "Working", thinking: "Thinking", idle: "", done: "Finished", error: "Error" }[state],
+      steps: [],
+      attention: state === "done" ? "finished" : state === "error" ? "error" : "none",
       recent_log: [],
       tokens: { cached_input: cached, uncached_input: fresh, output, reasoning, total: cached + fresh + output, context_window: 475000, last_turn_input: Math.round(fresh / 2), source: "rollout" },
       model: "gpt-6.2-sol", started_at: iso(now - 14 * 60e3 - 32e3), ended_at: state === "done" ? iso(now - 60e3) : null,
@@ -138,6 +141,15 @@ function demo(step) {
 
   const dyson = agent("demo-dyson", "Dyson Swarm", "working", [2105900, 188700, 54210, 40630], {
     current_activity: "running exec_command: cargo test -p swarm",
+    plain_activity: "Running tests",
+    attention: "none",
+    steps: [
+      { label: "Read the feed", status: "done" },
+      { label: "Edit the parser", status: "done" },
+      { label: "Run the tests", status: "current" },
+      { label: "Open the PR", status: "todo" },
+      { label: "Ship it", status: "todo" },
+    ],
   });
   const t = (s) => iso(now - (40 - s) * 1000);
   dyson.recent_log = [
@@ -159,17 +171,31 @@ function demo(step) {
   sub(dyson, 3, "worker-2", step % 4 === 3 ? "thinking" : "working", 358300, 120);
   if (step % 6 >= 2) sub(dyson, 4, "reviewer", "working", 136210 + step * 1000, 600);
 
-  const career = agent("demo-career", "Career Agent", "working", [1284300, 96420, 31870, 18240]);
+  const careerQuiet = now - 31 * 60e3;
+  const career = agent("demo-career", "Career Agent", "working", [1284300, 96420, 31870, 18240], {
+    plain_activity: "Waiting for approval",
+    attention: "needs_you",
+    last_activity_at: iso(careerQuiet),
+    last_activity_ms: careerQuiet,
+  });
   sub(career, 1, "researcher", "done", 402300, 0);
   sub(career, 2, "drafter", "thinking", 188900, 60);
-  const redwood = agent("demo-redwood", "Redwood RAG", "thinking", [842100, 61300, 22410, 9870]);
+  const redwood = agent("demo-redwood", "Redwood RAG", "thinking", [842100, 61300, 22410, 9870], {
+    plain_activity: "Thinking",
+  });
   sub(redwood, 1, "indexer", "working", 301400, 0);
   agent("demo-kc", "Kardashev Clock", "idle", [476000, 39500, 14300, 7700]);
   const quiet = now - 30 * 60e3;
   const asleep = { last_activity_at: iso(quiet), last_activity_ms: quiet, liveness: "inactive", pid: null, ended_at: iso(quiet) };
   agent("demo-music", "Music Makers", "done", [310400, 24100, 8900, 3200], asleep);
   agent("demo-smb", "SMB Outreach", "error", [198600, 17800, 6100, 2050], asleep);
-  agent("demo-owl", "Night Owl", "idle", [0, 0, 0, 0], { tokens: { cached_input: 0, uncached_input: 0, output: 0, reasoning: 0, total: 96000, context_window: null, last_turn_input: null, source: "db_total" } });
+  agent("demo-owl", "Night Owl", "idle", [0, 0, 0, 0], {
+    tokens: { cached_input: 0, uncached_input: 0, output: 0, reasoning: 0, total: 96000, context_window: null, last_turn_input: null, source: "db_total" },
+    plain_activity: "",
+    steps: [],
+    attention: "none",
+    started_at: "",
+  });
 
   agents.sort((a, b) => b.last_activity_ms - a.last_activity_ms || a.id.localeCompare(b.id));
   const by = (s) => agents.filter((a) => a.state === s).length;
@@ -179,7 +205,7 @@ function demo(step) {
   const reset = { epoch: Math.floor(now / 1000) + 2 * 86400 + 17 * 3600, iso: "" };
   reset.iso = new Date(reset.epoch * 1000).toISOString();
   return {
-    schema_version: 2, updated_at: iso(now), updated_at_ms: now,
+    schema_version: 3, updated_at: iso(now), updated_at_ms: now,
     weekly_limit_percent: 62, weekly_reset_at: reset,
     rate_limits: [{ provider: "codex", plan_type: "pro", observed_at: iso(now), weekly: { used_percent: 62, window_minutes: 10080, resets_at: reset }, five_hour: null, credits: null }],
     counts: { agents: agents.length, threads_total: agents.length, live: agents.filter((a) => a.liveness === "live").length, recent: 0, by_state: { working: by("working"), thinking: by("thinking"), idle: by("idle"), done: by("done"), error: by("error") } },
@@ -195,6 +221,7 @@ function laptop() {
   const agent = {
     id: "laptop-field", parent_id: null, provider: "claude", bot: "Field Kit", nickname: null,
     state: "thinking", current_activity: "reasoning",
+    plain_activity: "Thinking", steps: [], attention: "none",
     recent_log: [{ ts: iso(now - 4000), kind: "reasoning", text: "reasoning" }],
     tokens: { cached_input: 100, uncached_input: 20, output: 8, reasoning: 2, total: 128, context_window: null, last_turn_input: 120, source: "rollout" },
     model: "claude-sonnet-4-5", started_at: iso(now - 60e3), ended_at: null,
@@ -203,7 +230,7 @@ function laptop() {
     last_activity_at: iso(now - 4000), last_activity_ms: now - 4000,
   };
   return {
-    schema_version: 2, updated_at: iso(now), updated_at_ms: now,
+    schema_version: 3, updated_at: iso(now), updated_at_ms: now,
     weekly_limit_percent: null, weekly_reset_at: null, rate_limits: [],
     counts: { agents: 1, threads_total: 1, live: 1, recent: 0, by_state: { working: 0, thinking: 1, idle: 0, done: 0, error: 0 } },
     bots: [{ bot: "Field Kit", agents: 1, live: 1 }], processes: [], agents: [agent],

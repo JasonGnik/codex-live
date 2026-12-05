@@ -26,10 +26,14 @@ body {
   height: fit-content;
   background: transparent;
 }
-.shell,
+.shell {
+  width: 400px;
+  height: 500px;
+  background: transparent;
+}
 .charm {
-  width: var(--shell-w, 480px);
-  height: var(--shell-h, 720px);
+  width: 72px;
+  height: 92px;
   background: transparent;
 }
 .shell { position: relative; }
@@ -43,45 +47,46 @@ body {
 }
 .lcd {
   position: absolute;
-  left: var(--lcd-x, 31px);
-  top: var(--lcd-y, 50px);
-  width: var(--lcd-w, 418px);
-  height: var(--lcd-h, 572px);
+  left: var(--lcd-x, 70px);
+  top: var(--lcd-y, 148px);
+  width: var(--lcd-w, 260px);
+  height: var(--lcd-h, 248px);
   overflow-x: hidden;
   overflow-y: auto;
-  border-radius: 18px;
-  background: transparent;
+  border-radius: 8px;
+  background: #07080c;
+  color: var(--txt);
 }
 .slot {
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
-.shell-btn {
+.hit {
   position: absolute;
   pointer-events: auto;
-  border-radius: 14px;
-  background: var(--shell-button, #e7b888);
-  border: 3px solid var(--shell-stroke, #8a5a32);
-  color: var(--shell-button-ink, #4a2c12);
-  font: 8px var(--fp);
-  letter-spacing: 0.5px;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
 }
-.shell-btn:hover { background: #f3c89a; }
+.brand { font: 10px "Press Start 2P", monospace; letter-spacing: 1px; }
+.blab { font: 7px "Press Start 2P", monospace; letter-spacing: 0.5px; }
 .charm {
   border: 0;
   padding: 0;
-  border-radius: 50%;
-  background: var(--shell-body, #f4d2a8);
-  box-shadow: inset 0 0 0 3px var(--shell-stroke, #8a5a32);
   position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
+  cursor: pointer;
 }
+.charm-egg { position: absolute; inset: 0; width: 72px; height: 92px; pointer-events: none; }
+.charm-face { position: absolute; left: 27px; top: 43px; width: 18px; height: 18px; pointer-events: none; }
+.c-pel { position: absolute; left: 20px; top: 63px; display: flex; gap: 1px; pointer-events: none; }
+.c-pel i { width: 3px; height: 3px; background: #22262f; display: block; }
+.c-pel i.on { background: #b6ff3b; }
+.charm-ask { position: absolute; left: 8px; top: 28px; pointer-events: none; }
 .charm[hidden],
 .shell[hidden] { display: none !important; }
-.charm-face { width: 32px; height: 32px; pointer-events: none; }
 .charm-badge {
   position: absolute;
   top: 4px;
@@ -271,3 +276,61 @@ textarea {
   background: #090909; color: var(--txt); border: 1px solid var(--line); font: 11px/1.5 var(--fm);
 }
 textarea:focus { outline: 1px solid var(--soft); }
+
+@font-face { font-family: "VT323"; src: url("./fonts/VT323-Regular.ttf") format("truetype"); }
+@font-face { font-family: "Press Start 2P"; src: url("./fonts/PressStart2P-Regular.ttf") format("truetype"); }
+
+/* LCD. These beat the old playground grid, which this shell no longer uses. */
+.lcd .screen { display: block; width: auto; margin: 0; padding: 6px 7px 22px; gap: 0; font: 15px/1.05 "VT323", monospace; }
+.lcd .scan { position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(0deg, rgba(255,255,255,.025) 0 1px, transparent 1px 3px); }
+.lcd .tb { display: block; height: auto; }
+.lcd .tb1 { display: flex; align-items: center; gap: 5px; height: 14px; }
+.lcd .tb1 b { margin-left: auto; color: #b6ff3b; font-weight: 400; font-size: 16px; }
+.lcd .pels { display: flex; gap: 2px; }
+.lcd .pel { width: 9px; height: 8px; display: block; }
+.lcd .tb2 { color: var(--soft); font-size: 14px; margin-top: 2px; white-space: nowrap; }
+.lcd .badge { position: static; margin-left: 6px; font: 9px/1 "IBM Plex Mono", monospace; }
+.lcd .row { position: relative; height: auto; min-height: 46px; gap: 0; padding: 2px 0; border-top: 0; border-bottom: 1px dashed var(--line); background: transparent; align-items: center; }
+.lcd .row.sel { background: linear-gradient(90deg, color-mix(in srgb, var(--c) 16%, transparent), transparent 70%); }
+.lcd .cell { background: transparent; border: 0; }
+.lcd .par { position: relative; width: 44px; flex: none; display: flex; justify-content: center; }
+.lcd .meta { width: 124px; flex: none; min-width: 0; }
+.lcd .pname, .lcd .prov, .lcd .sublab, .lcd .more { position: static; }
+.lcd .nm { font: 7px/1 "Press Start 2P", monospace; color: var(--c); }
+.lcd .prov { display: block; font-size: 11px; color: var(--dim); text-align: left; }
+.lcd .act { display: flex; align-items: center; gap: 4px; margin-top: 2px; white-space: nowrap; font-size: 13px; line-height: 1; }
+.lcd .sd { width: 5px; height: 5px; display: inline-block; }
+.lcd .stp { display: flex; gap: 4px; color: var(--soft); font-size: 13px; line-height: 1; margin-top: 1px; min-width: 0; }
+.lcd .step-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.lcd .mins { flex: none; }
+.lcd .minis { display: flex; flex: 1; }
+.lcd .mini { position: relative; width: 46px; display: flex; flex-direction: column; align-items: center; }
+.lcd .sublab { width: auto; font-size: 12px; }
+.lcd .more { position: absolute; top: 0; right: 0; left: auto; background: var(--c); color: #05040a; font-size: 11px; padding: 0 2px; }
+.lcd .napbar { display: flex; align-items: center; gap: 8px; height: 26px; }
+.lcd .bed { position: relative; display: flex; gap: 6px; align-items: flex-end; }
+.lcd .bb, .lcd .footer { position: absolute; left: 7px; right: 7px; bottom: 4px; margin: 0; border-top: 1px solid var(--line); padding-top: 3px; font-size: 13px; color: var(--soft); }
+.lcd .dots { display: flex; gap: 3px; }
+.lcd .dots i { width: 5px; height: 5px; background: #2c3240; display: block; }
+.lcd .dots i.on { background: #ffe14a; }
+.lcd .scene { height: auto; background: transparent; border: 0; padding: 18px 0; text-align: center; }
+.lcd .cot { position: relative; width: 74px; display: flex; flex-direction: column; align-items: center; background: transparent; border: 0; }
+.lcd .cots { display: flex; justify-content: space-around; flex-wrap: wrap; }
+.lcd .cn { color: var(--c); }
+.lcd .now { width: 100%; max-width: 246px; }
+.lcd .now .ell { flex: none; display: inline-block; max-width: 64px; }
+.lcd .log { height: auto; max-height: 150px; background: transparent; border: 0; justify-content: flex-start; overflow: auto; }
+.lcd .hint { position: static; max-width: none; background: none; border: 0; color: var(--dim); font: 13px "VT323", monospace; }
+.lcd .tile { flex: 1; height: 28px; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; color: var(--soft); }
+.lcd .tile.on { border: 2px solid #ffe14a; color: var(--txt); }
+.lcd .tiles { display: flex; gap: 6px; }
+.lcd .cr { display: flex; align-items: center; gap: 6px; height: 19px; border-bottom: 1px dashed var(--line); }
+.lcd .cr.sel { background: linear-gradient(90deg, color-mix(in srgb, var(--c) 18%, transparent), transparent 80%); }
+.lcd .settings textarea { font-size: 12px; }
+.lcd .offline { background: transparent; border: 0; padding: 8px; }
+.alert { position: absolute; z-index: 4; right: 1px; top: -6px; width: 16px; height: 16px; display: flex; align-items: center; justify-content: center; background: var(--ac); animation: abnc 1.2s steps(1, end) infinite; }
+.alert::after { content: ""; position: absolute; left: 3px; bottom: -3px; width: 3px; height: 3px; background: var(--ac); }
+.alert.fin { animation-iteration-count: 3; }
+.alert.sm { width: 11px; height: 11px; }
+@keyframes abnc { 0% { transform: translateY(0); } 20% { transform: translateY(-3px); } 40% { transform: translateY(0); } 55% { transform: translateY(-1px); } 70%, 100% { transform: translateY(0); } }
+.z { position: absolute; font: 8px "Press Start 2P", monospace; color: var(--soft); animation: zz 3s steps(8, end) infinite; }

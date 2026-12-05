@@ -1,6 +1,6 @@
-# codex-live
+# Grokagatchi
 
-Codex Live is one live view of every coding agent a Grok Bot is running. Codex, Claude Code, Gemini CLI, and Grok Build show up in the same tree, including more than one account at once. The name stays codex-live for now.
+Grokagatchi is one live view of every coding agent a Grok Bot is running. Codex, Claude Code, Gemini CLI, and Grok Build show up in the same tree, including more than one account at once. The desktop app is Grokagatchi. The Rust crates stay `codex-live-server` and `codex-live-types`.
 
 Grok Bot users are the audience. Those agents run on Grok Bot's computer, a remote Linux box, so the usual setup is: run this server on that box, and open the popup on your desktop over a private tunnel. Remote access is the default, not an extra.
 
@@ -51,13 +51,15 @@ Put Access on the hostname before you rely on it. The popup then uses that `http
 
 ## Desktop widget
 
-The desktop app is a frameless transparent window shaped like a placeholder egg. It opens on launch, stays above other windows, and on macOS it is an NSPanel on every Space, including over a full-screen app (`canJoinAllSpaces | stationary | fullScreenAuxiliary`, status window level). There is no Dock icon. Drag the shell. MIN collapses it to a 56px charm; click the charm to open the egg. The tray icon still shows, hides, and quits, and it does not move the window. Launch at login is on until you turn it off in settings.
+The desktop app is a frameless transparent window shaped like the shell. Lemon Pop is the default. Smoke and Pearl are the other two, and each one is the same LCD with a different shell drawing and color tokens. It opens on launch, stays above other windows, and on macOS it is an NSPanel on every Space, including over a full-screen app (`canJoinAllSpaces | stationary | fullScreenAuxiliary`, status window level). There is no Dock icon. Drag the shell. The nub or the keychain ring collapses it to a 72×92 charm; click the charm to open the shell. The tray icon still shows, hides, and quits, and it does not move the window. Launch at login is on until you turn it off in settings.
 
-The window remembers its logical position and whether it was the egg or the charm in `window.json`, next to the server list. `settings.json` is the other local file: the selected shell id and a bot-to-character map. The map is empty. The shell is one record in `app/src/shell.ts`: an id, an SVG body, color tokens, an LCD rect, and button slots. The only record today is `lemon-pop`, and its drawing is the placeholder egg. The window is sized to whichever of the egg or the charm is showing, so the corners outside the drawing stay transparent.
+Button A moves to the next bot or item. Button B opens a bot, goes back, or changes the selected settings value. Button C cycles Main, Nap zone, Log, and Settings. Hold C to return to Main. Friends is a reserved page and is not shown. The main screen lists up to three awake bots plus a nap strip. The nap zone lists every bot that is not awake. An empty phrase, step list, attention value, or start time is left off the LCD.
 
-It does not talk to the agents. It subscribes to one or more codex-live servers and merges them. Each cell shows the provider. When two servers are connected, each cell also shows the host it came from (a Grok Bot box plus a laptop, for example).
+The window remembers its logical position and whether it was the shell or the charm in `window.json`, next to the server list. `settings.json` stores the shell id, the bot-to-character map, and the notification toggle. The shell record in `app/src/shell.ts` is an id, an SVG body, and color tokens. The window is sized to whichever of the shell (400×500) or the charm (72×92) is showing, so the corners outside the drawing stay transparent.
 
-By default the popup asks for `/events?delta=true&active=true` and shows only bots that are working right now. A bot with no active agent is absent. An agent is active when its process is alive, or its session was updated within 120 seconds (`ACTIVE_SECS`), or it is a sub-agent of an active parent. `SHOW RECENT` asks for the full 24-hour window. `GET /summary` without `active=true` still returns that full window. The footer counts the agents in the response. The weekly limit stays in the header either way. When nothing is active the playground shows "No bots working right now".
+It does not talk to the agents. It subscribes to one or more codex-live servers and merges them. Each row shows the provider. When two servers are connected, the footer shows the host each feed came from (a Grok Bot box plus a laptop, for example).
+
+The widget asks for the full 24-hour window (`/events?delta=true`) so the nap zone can list sleepers. The main LCD stays awake-only. `GET /summary?active=true` still returns the active set: a process that is alive, a session updated within 120 seconds (`ACTIVE_SECS`), or a sub-agent of an active parent. The weekly limit stays in the header either way. When nothing is awake the LCD says "No bots working right now".
 
 Tag releases (`.github/workflows/release.yml`) publish unsigned builds:
 
@@ -71,10 +73,10 @@ Tag releases (`.github/workflows/release.yml`) publish unsigned builds:
 macOS will refuse an unsigned app from the internet until you right-click it, choose Open, then Open again, or run:
 
 ```bash
-xattr -dr com.apple.quarantine "/Applications/Codex Live.app"
+xattr -dr com.apple.quarantine "/Applications/Grokagatchi.app"
 ```
 
-From the gear icon, list every server URL, one per line. The default is `https://codex-live-box.tail380a71.ts.net`. The app stores that list in the OS config directory (`dirs`), for example `~/Library/Application Support/dev.jasongnik.codexlive/config.json` on macOS.
+On the Settings page, list every server URL, one per line. The default is `https://codex-live-box.tail380a71.ts.net`. The app stores that list in the OS config directory (`dirs`), for example `~/Library/Application Support/dev.jasongnik.grokagatchi/config.json` on macOS.
 
 ## Bot names
 
@@ -117,6 +119,6 @@ cd app && npm run tauri dev
 node app/scripts/mock-server.mjs --demo
 ```
 
-`GET /health`, `GET /summary`, and `GET /events` are the whole API. `?delta=true` sends a full summary, then small deltas. Schema version is 2 (`crates/codex-live-types/schema.json`).
+`GET /health`, `GET /summary`, and `GET /events` are the whole API. `?delta=true` sends a full summary, then small deltas. Schema version is 3 (`crates/codex-live-types/schema.json`). Each agent can carry `plain_activity`, `steps`, and `attention`. Those are filled by a rule table in the server, never by a model call. An empty field is omitted on the LCD.
 
 Provider fixtures live in `fixtures/claude`, `fixtures/gemini`, and `fixtures/grok`. They are redacted. `scripts/secret_scan.py` rejects prompts and secrets in the tree.

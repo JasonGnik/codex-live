@@ -50,6 +50,14 @@ export function childrenOf(s: Summary, id: string): Agent[] {
   return s.agents.filter((a) => a.parent_id === id).sort(byStart);
 }
 
+/** Awake on the main LCD: needs-you, working, thinking, or an error that is still live. */
+export function isAwake(a: Agent): boolean {
+  if (a.attention === "needs_you") return true;
+  if (a.state === "working" || a.state === "thinking") return true;
+  if (a.state === "error" && a.liveness !== "inactive") return true;
+  return false;
+}
+
 export function bots(s: Summary): BotView[] {
   const ids = new Set(s.agents.map((a) => a.id));
   const tops = s.agents.filter((a) => !a.parent_id || !ids.has(a.parent_id));
@@ -75,6 +83,21 @@ export function bots(s: Summary): BotView[] {
   return out.sort(
     (a, b) => PRIORITY[a.lead.state] - PRIORITY[b.lead.state] || b.lead.last_activity_ms - a.lead.last_activity_ms,
   );
+}
+
+/** Up to three awake bots, in playground order. Everyone else is asleep. Extra awake bots are not moved onto the nap list. */
+export function splitBots(s: Summary): { awake: BotView[]; asleep: BotView[] } {
+  const all = bots(s);
+  const awake = all.filter((bot) => isAwake(bot.lead)).slice(0, 3);
+  const asleep = all.filter((bot) => !isAwake(bot.lead));
+  return { awake, asleep };
+}
+
+export function onTask(started: string | undefined, now: number): number | null {
+  if (!started) return null;
+  const at = Date.parse(started);
+  if (!Number.isFinite(at)) return null;
+  return Math.max(0, Math.floor((now - at) / 60000));
 }
 
 /** One row per provider that recorded a limit window. No row means the tool did not record one. */

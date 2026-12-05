@@ -10,23 +10,28 @@ use std::io;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
-/// Lemon Pop is the default shell. Smoke and Bubble are further ids; their
-/// drawings are not in the catalog yet. An unknown id is kept so a later
-/// catalog can resolve it, and the webview draws the placeholder until then.
+/// Lemon Pop is the default shell. Smoke and Bubble are the other catalog ids.
+/// An unknown id is kept so a later catalog can resolve it.
 pub const DEFAULT_SHELL: &str = "lemon-pop";
 
 fn default_shell() -> String {
     DEFAULT_SHELL.to_string()
 }
 
-/// `shell` is a catalog id. `characters` is bot id to pixel character id, empty
-/// until something fills it.
+fn default_true() -> bool {
+    true
+}
+
+/// `shell` is a catalog id. `characters` maps a bot's display name to a pool key.
+/// `notifications` is the native attention alert. It starts on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalSettings {
     #[serde(default = "default_shell")]
     pub shell: String,
     #[serde(default)]
     pub characters: BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    pub notifications: bool,
 }
 
 impl Default for LocalSettings {
@@ -34,6 +39,7 @@ impl Default for LocalSettings {
         Self {
             shell: default_shell(),
             characters: BTreeMap::new(),
+            notifications: true,
         }
     }
 }
@@ -76,6 +82,14 @@ fn path(app: &AppHandle) -> Option<PathBuf> {
 
 /// Load settings, and write the default file when it is not there yet so the
 /// empty character map exists on disk.
+/// Replace the file and return the normalized settings.
+pub fn store(app: &AppHandle, settings: LocalSettings) -> Result<LocalSettings, String> {
+    let settings = normalize(settings);
+    let path = path(app).ok_or("no app config dir")?;
+    save_path(&path, &settings).map_err(|err| format!("can't write {}: {err}", path.display()))?;
+    Ok(settings)
+}
+
 pub fn ensure(app: &AppHandle) -> LocalSettings {
     let Some(path) = path(app) else {
         return LocalSettings::default();
@@ -103,6 +117,8 @@ mod tests {
         assert_eq!(parse("not json"), LocalSettings::default());
         assert_eq!(parse("{}").shell, DEFAULT_SHELL);
         assert!(parse("{}").characters.is_empty());
+        assert!(parse("{}").notifications);
+        assert!(LocalSettings::default().notifications);
         assert_eq!(parse(r#"{"shell":"  "}"#).shell, DEFAULT_SHELL);
 
         // A shell id the catalog does not know yet is kept for the next drawings.

@@ -5,14 +5,14 @@ Settings is the list of server URLs. Every URL is merged into one playground. Th
 ## Sub-features
 
 - `settings-reject` keeps the editor open and shows the error for an empty list and for `ftp://files.example`.
-- `settings-quit` shows QUIT CODEX LIVE. The drive does not press it.
+- `settings-quit` shows QUIT GROKAGATCHI. The drive does not press it.
 - `settings-save` saves a trimmed, de-duplicated list. The LIVE badge names the first URL. The drive then restores the original list.
 
 ## How to get to it (user POV)
 
 - Choose the gear at the top of the popup.
 - Edit the URLs, one per line, and choose SAVE.
-- Choose QUIT CODEX LIVE only when you mean to exit the app.
+- Choose QUIT GROKAGATCHI only when you mean to exit the app.
 
 ## Driving it with verify-codex-live
 
@@ -23,11 +23,11 @@ Preconditions:
 - The list starts as the single URL printed for the server.
 
 - **Reject.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive settings`. Open the gear. Save a blank list. The error reads `add at least one server URL`. Save `ftp://files.example`. The error reads `ftp://files.example: must be an http:// or https:// URL`, and the textarea still contains that value. Evidence gains `settings-error.png`.
-- **Quit.** QUIT CODEX LIVE is visible. Leave it unpressed. The bridge still reports that quit was not requested.
+- **Quit.** QUIT GROKAGATCHI is visible. Leave it unpressed. The bridge still reports that quit was not requested.
 - **Save.** Enter the current URL with a trailing slash and a duplicate line, plus `https://box.example`. Save. The playground returns, the LIVE badge's tooltip is the URL without the slash, and reopening settings shows exactly those two lines. Save the original URL alone so the next drive sees the launched server. Evidence gains `settings.png`.
 
 ## Gotchas
 
-- On the real app, QUIT CODEX LIVE exits the process. This drive only checks that the button is there.
+- On the real app, QUIT GROKAGATCHI exits the process. This drive only checks that the button is there.
 - A failed save must not wipe the textarea. The drive asserts the rejected `ftp://` value is still in the field.
 - The error sentences are the ones `set_servers` returns: empty list, or a URL whose scheme is not http or https.

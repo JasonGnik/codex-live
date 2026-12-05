@@ -45,6 +45,15 @@
             "null"
           ]
         },
+        "attention": {
+          "description": "Finished, failed, or waiting on a person. `none` otherwise.",
+          "default": "none",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Attention"
+            }
+          ]
+        },
         "bot": {
           "description": "Display name derived from the first folder under WORKSPACE.",
           "type": "string"
@@ -63,7 +72,7 @@
           ]
         },
         "current_activity": {
-          "description": "One short line describing what the agent is doing.",
+          "description": "One short line describing what the agent is doing. May include a redacted command.",
           "type": "string"
         },
         "cwd": {
@@ -129,6 +138,11 @@
           "format": "uint32",
           "minimum": 0.0
         },
+        "plain_activity": {
+          "description": "One plain-English line from the latest event (`Running tests`, `Editing feed.rs`). Never a prompt, a secret, or the raw command. Falls back to a state word.",
+          "default": "",
+          "type": "string"
+        },
         "provider": {
           "$ref": "#/definitions/Provider"
         },
@@ -158,6 +172,14 @@
         },
         "state": {
           "$ref": "#/definitions/AgentState"
+        },
+        "steps": {
+          "description": "Plan or checklist items, newest plan wins. Empty when this provider recorded none.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Step"
+          }
         },
         "tokens": {
           "$ref": "#/definitions/Tokens"
@@ -209,6 +231,16 @@
             "error"
           ]
         }
+      ]
+    },
+    "Attention": {
+      "description": "What the pet should call out for this agent. `none` is quiet.\n\n`finished`, `error`, and `needs_you` are the only values that raise an alert. The client acknowledges an alert locally; the server keeps reporting the fact.",
+      "type": "string",
+      "enum": [
+        "none",
+        "finished",
+        "error",
+        "needs_you"
       ]
     },
     "BotSummary": {
@@ -575,6 +607,31 @@
           "minimum": 0.0
         }
       }
+    },
+    "Step": {
+      "description": "One checklist line. `label` is a short redacted step, never a prompt.",
+      "type": "object",
+      "required": [
+        "label",
+        "status"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/StepStatus"
+        }
+      }
+    },
+    "StepStatus": {
+      "description": "Where a plan or checklist item sits. Providers that do not record a plan send no steps.",
+      "type": "string",
+      "enum": [
+        "done",
+        "current",
+        "todo"
+      ]
     },
     "Summary": {
       "description": "Body of `GET /summary` and of each `summary` event on `GET /events`.",

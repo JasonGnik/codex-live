@@ -3,6 +3,7 @@
 use super::{absent, SessionSource, SnapshotRequest, SourceHealth, SourceSnapshot};
 use crate::db::{self, DbSnapshot, ThreadRow};
 use crate::naming::BotMap;
+use crate::phrase::describe;
 use crate::procfs::{self, ProcScan};
 use crate::redact::clean;
 use crate::rollout::{self, RolloutSummary};
@@ -354,6 +355,12 @@ fn to_agent(
     let depth = spawn
         .and_then(|s| s.depth)
         .unwrap_or(u32::from(c.parent_id.is_some()));
+    let observation = c
+        .rollout
+        .as_ref()
+        .map(|r| r.observation.clone())
+        .unwrap_or_default();
+    let (plain_activity, steps, attention) = describe(Provider::Codex, &observation, state);
 
     Agent {
         id: row.id.clone(),
@@ -365,6 +372,9 @@ fn to_agent(
         nickname,
         state,
         current_activity: current_activity(state, last_event, last_text, quiet_secs),
+        plain_activity,
+        steps,
+        attention,
         recent_log: c
             .rollout
             .as_ref()

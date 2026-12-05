@@ -16,6 +16,7 @@ use super::finish::{finish, Observed};
 use super::read::{self, mtime_ms};
 use super::{absent, SessionSource, SnapshotRequest, SourceHealth, SourceSnapshot};
 use crate::naming::BotMap;
+use crate::phrase::Observation;
 use crate::procfs;
 use crate::redact::clean;
 use crate::state::LastEvent;
@@ -210,6 +211,7 @@ fn build(path: &Path, meta: &Value, messages: &[Value]) -> Option<(Observed, Str
     let mut log = Vec::new();
     let mut last_event = LastEvent::None;
     let mut last_text = None;
+    let mut observation = Observation::default();
     let mut cached = 0u64;
     let mut prompt = 0u64;
     let mut output = 0u64;
@@ -242,6 +244,12 @@ fn build(path: &Path, meta: &Value, messages: &[Value]) -> Option<(Observed, Str
         if let Some(calls) = msg.get("toolCalls").and_then(Value::as_array) {
             for call in calls {
                 let name = call.get("name").and_then(Value::as_str).unwrap_or("tool");
+                let args = call
+                    .get("args")
+                    .or_else(|| call.get("arguments"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                observation.note_tool(Provider::Gemini, name, &args);
                 let status = call.get("status").and_then(Value::as_str).unwrap_or("");
                 let running = matches!(status, "in_progress" | "pending" | "executing");
                 let event = if running {
@@ -267,6 +275,7 @@ fn build(path: &Path, meta: &Value, messages: &[Value]) -> Option<(Observed, Str
                 }
             }
         } else if last_event != LastEvent::ToolRunning {
+            observation.note_thinking();
             last_event = LastEvent::AssistantMessage;
         }
     }
@@ -285,6 +294,7 @@ fn build(path: &Path, meta: &Value, messages: &[Value]) -> Option<(Observed, Str
         last_event,
         last_text,
         log,
+        observation,
         tokens: if used {
             let fresh = prompt.saturating_sub(cached);
             Tokens {

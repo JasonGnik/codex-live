@@ -1,18 +1,17 @@
 # Active agents
 
-The playground shows bots that are working right now. A bot with no active agent is absent, including one that is only sleeping or done. An agent is active when its process is alive, or its session was updated within 120 seconds, or it is a sub-agent of an active parent. SHOW RECENT, off by default, asks for the last 24 hours. The footer counts the agents on screen. The weekly limit stays in the header. When nothing is active, the playground scene says "No bots working right now".
+The main LCD shows bots that are awake. A sleeping or finished bot is on the nap zone, not on Main. The server's active filter is still `GET /summary?active=true`: a process that is alive, a session updated within 120 seconds, or a sub-agent of an active parent. The widget subscribes to the full 24-hour window and splits that list itself. The weekly energy stays in the header. When nothing is awake, the LCD says "No bots working right now".
 
 ## Sub-features
 
 - `active-only` shows the live Career Agent tree and hides stale bots such as Redwood RAG.
 - `active-empty` shows the playground scene and "No bots working right now" when every agent is stale, and keeps the weekly limit.
-- `active-recent` starts with Music Makers hidden, and SHOW RECENT brings back the last 24 hours, including done and error leads.
+- `active-recent` starts with Music Makers hidden, and the nap zone brings back the sleepers, including an error alert.
 
 ## How to get to it (user POV)
 
 - Open the popup. The cells are the bots working right now.
-- The footer has SHOW RECENT. It is off until you press it.
-- Press it again to return to the active bots.
+- Press C to open the nap zone. Press C until you are back on Main.
 - When no bot is working, the floor of the playground is there and the line reads "No bots working right now". The weekly limit row is still above it.
 
 ## Driving it with verify-codex-live
@@ -24,12 +23,12 @@ Preconditions:
 - `active-recent` needs `node .cursor/skills/verify-codex-live/verify.mjs launch --server mock --sample demo`.
 - `node .cursor/skills/verify-codex-live/verify.mjs doctor` reports bridge status `live`.
 
-- **Active only.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive active` on `fixtures-live`. `GET /summary` includes Redwood RAG. `GET /summary?active=true` keeps Career Agent and its sub-agents, drops Redwood RAG, and keeps the same weekly percent. The popup has one `CAREER AGENT` cell, no `REDWOOD`, a `WEEKLY LIMIT` row, and a footer count of the active agents. Evidence gains `active.png`.
-- **Empty.** Run the same drive on `stale`. `GET /summary` still has agents. `GET /summary?active=true` has none and still has a weekly percent. The popup shows "No bots working right now", `WEEKLY LIMIT`, `0 AGENTS`, and no bot name. Evidence gains `empty.png`.
-- **Show recent.** Run the same drive on `demo`. Music Makers and SMB Outreach are absent, and SHOW RECENT is not pressed. Click SHOW RECENT. Music Makers appears, with DONE and ERROR tags. Click it again and Music Makers leaves. Evidence gains `recent.png`.
+- **Active only.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive active` on `fixtures-live`. `GET /summary` includes Redwood RAG. `GET /summary?active=true` keeps Career Agent and its sub-agents, drops Redwood RAG, and keeps the same weekly percent. The popup shows CAREER AGENT, hides REDWOOD, and keeps the weekly energy line. Evidence gains `active.png`.
+- **Empty.** Run the same drive on `stale`. `GET /summary` still has agents. `GET /summary?active=true` has none and still has a weekly percent. The popup shows "No bots working right now", the weekly energy line, "0 awake", and no bot name. Evidence gains `empty.png`.
+- **Nap zone.** Run the same drive on `demo`. Music Makers and SMB Outreach are absent from Main. The nap strip shows an Error alert. Press C. Music Makers and SMB Outreach appear, and that press acknowledges the alert. Press C until Main returns and Music Makers leaves. Evidence gains `recent.png`.
 
 ## Gotchas
 
-- `GET /summary` without `active=true` is the full window. The popup and the bridge request `active=true` until SHOW RECENT is on. Comparing the popup to an unfiltered summary will show bots the screen is supposed to hide.
+- `GET /summary` without `active=true` is the full window, and that is what the popup subscribes to. Main still hides bots that are not awake. Comparing Main to the unfiltered summary will show sleepers the screen is supposed to hide.
 - A done sub-agent of a live parent stays on the default screen. A done lead whose process is gone and whose session is older than 120 seconds does not.
 - `stale` moves `NOW_MS` forward by one hour. Do not compare that server to `samples/summary.fixtures.json`.

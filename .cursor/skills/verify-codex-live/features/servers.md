@@ -20,7 +20,7 @@ Preconditions:
 - `node .cursor/skills/verify-codex-live/verify.mjs doctor` reports bridge status `live` and a `server2` pid running `mock-server.mjs`.
 - The first mock is `--demo`. The second is `--laptop` on its own port. The bridge is started with both `--server` flags.
 
-- **Merged view.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive servers`. The popup shows `FIELD KIT` and `CAREER AGENT`, the words `CLAUDE` and `CODEX`, both `127.0.0.1` hosts, and `WEEKLY LIMIT 62%`. The text has no `$`. Evidence gains `merged.png`.
+- **Merged view.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive servers`. The popup shows `FIELD KIT` and `CAREER AGENT`, the words `CLAUDE` and `CODEX`, both `127.0.0.1` hosts, and `62% used`. The text has no `$`. Evidence gains `merged.png`.
 
 ## Gotchas
 

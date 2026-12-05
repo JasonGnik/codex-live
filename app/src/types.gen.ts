@@ -1,6 +1,15 @@
 /* Generated from crates/codex-live-types/schema.json by `npm run gen:types`. Do not edit. */
 
 /**
+ * What the pet should call out for this agent. `none` is quiet.
+ *
+ * `finished`, `error`, and `needs_you` are the only values that raise an alert. The client acknowledges an alert locally; the server keeps reporting the fact.
+ *
+ * This interface was referenced by `CodexLiveFeed`'s JSON-Schema
+ * via the `definition` "Attention".
+ */
+export type Attention = "none" | "finished" | "error" | "needs_you";
+/**
  * Coarse recency bucket from the spec's live/active rule; independent of [`AgentState`].
  *
  * This interface was referenced by `CodexLiveFeed`'s JSON-Schema
@@ -36,6 +45,13 @@ export type LogKind =
  * via the `definition` "AgentState".
  */
 export type AgentState = "working" | "thinking" | "idle" | "done" | "error";
+/**
+ * Where a plan or checklist item sits. Providers that do not record a plan send no steps.
+ *
+ * This interface was referenced by `CodexLiveFeed`'s JSON-Schema
+ * via the `definition` "StepStatus".
+ */
+export type StepStatus = "done" | "current" | "todo";
 /**
  * This interface was referenced by `CodexLiveFeed`'s JSON-Schema
  * via the `definition` "TokenSource".
@@ -101,6 +117,10 @@ export interface Summary {
 export interface Agent {
   agent_path?: string | null;
   /**
+   * Finished, failed, or waiting on a person. `none` otherwise.
+   */
+  attention?: Attention & string;
+  /**
    * Display name derived from the first folder under WORKSPACE.
    */
   bot: string;
@@ -110,7 +130,7 @@ export interface Agent {
    */
   color?: string | null;
   /**
-   * One short line describing what the agent is doing.
+   * One short line describing what the agent is doing. May include a redacted command.
    */
   current_activity: string;
   cwd: string;
@@ -137,6 +157,10 @@ export interface Agent {
    */
   parent_id?: string | null;
   pid?: number | null;
+  /**
+   * One plain-English line from the latest event (`Running tests`, `Editing feed.rs`). Never a prompt, a secret, or the raw command. Falls back to a state word.
+   */
+  plain_activity?: string;
   provider: Provider;
   reasoning_effort?: string | null;
   /**
@@ -152,6 +176,10 @@ export interface Agent {
    */
   started_at: string;
   state: AgentState;
+  /**
+   * Plan or checklist items, newest plan wins. Empty when this provider recorded none.
+   */
+  steps?: Step[];
   tokens: Tokens;
   /**
    * Path below the bot folder, e.g. "wt-sidebar-gaps".
@@ -174,6 +202,16 @@ export interface LogEntry {
    * ISO-8601 UTC event timestamp from the rollout.
    */
   ts: string;
+}
+/**
+ * One checklist line. `label` is a short redacted step, never a prompt.
+ *
+ * This interface was referenced by `CodexLiveFeed`'s JSON-Schema
+ * via the `definition` "Step".
+ */
+export interface Step {
+  label: string;
+  status: StepStatus;
 }
 /**
  * Cumulative token counts for one session. Counts only, never prices.

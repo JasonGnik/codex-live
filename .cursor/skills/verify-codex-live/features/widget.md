@@ -1,12 +1,12 @@
 # Floating widget
 
-The popup is a frameless egg on the desktop. It is on screen when the app opens, it remembers where it was and whether it was the egg or the charm, and it can start at login. Drag the egg from anywhere that is not a button or a bot. MIN collapses it to a 56px charm with the busiest bot and a count. Click the charm to open the egg again. The window is the egg: the page behind it is transparent, and the corner of the box is not part of the shell.
+The popup is a frameless shell on the desktop. It is on screen when the app opens, it remembers where it was and whether it was the shell or the charm, and it can start at login. Drag the shell from anywhere that is not a button or a bot. The nub collapses it to a 72×92 charm with the busiest bot and a count. Click the charm to open the shell again. The window is the shell: the page behind it is transparent, and the corner of the box is not part of the drawing.
 
 ## Sub-features
 
 - `widget-open` shows the egg as soon as the popup loads, expanded, with launch at login on. The shell id is `lemon-pop` and `settings.json` has an empty bot-to-character map.
 - `widget-drag` drags from the egg and not from a button or a bot cell.
-- `widget-charm` collapses to a 56px charm and expands again. Dragging the charm does not expand it.
+- `widget-charm` collapses to a 72×92 charm and expands again. Dragging the charm does not expand it.
 - `widget-position` saves placement and logical position, and a reloaded popup is still the charm.
 - `widget-spaces` locks the macOS panel policy: always on top, every Space, full-screen auxiliary, status level.
 - `widget-shape` is a transparent window sized to the egg, with the screen inside the shell and the corner outside it.
@@ -29,12 +29,12 @@ Preconditions:
 - `node .cursor/skills/verify-codex-live/verify.mjs doctor` reports bridge status `live`.
 
 - **Open.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive widget`. The egg is visible, the body is not paused, placement is `expanded`, and launch at login is on. Nothing was clicked to reveal it. `cargo test --manifest-path app/src-tauri/Cargo.toml --lib settings_roundtrip` passes: a missing file is shell `lemon-pop` with an empty character map, a saved map loads back, and an unknown shell id is kept. The popup's shell id matches that default, and the bridge reports the same id with `characters` `{}`.
-- **Drag.** The egg carries `data-tauri-drag-region="deep"`. MIN carries `data-tauri-drag-region="false"`. A press on the egg's corner asks the bridge to drag. A press on the gear does not, and neither does a press on a bot cell. Escape returns from the cell.
-- **Charm.** Press MIN. The charm is 56 by 56, the egg is hidden, the badge is a count above zero, and a sprite is on the charm. Drag the charm. It stays collapsed and the bridge records the drag. Click the charm. The egg and its top bar return. Evidence gains `charm.png`.
+- **Drag.** The shell carries `data-tauri-drag-region="deep"`. The nub carries `data-tauri-drag-region="false"`. A press on the shell's corner asks the bridge to drag. A press on button A does not, and neither does a press on a bot cell. The back control on the drill returns to the rows.
+- **Charm.** Press the nub. The charm is 72 by 92, the shell is hidden, the badge is a count above zero, and a sprite is on the charm. Drag the charm. It stays collapsed and the bridge records the drag. Click the charm. The shell and its top bar return. Evidence gains `charm.png`.
 - **Position.** `cargo test --manifest-path app/src-tauri/Cargo.toml --lib chrome_roundtrip` passes: a missing file is the default, a saved logical position and a collapsed placement load back, and an older file without the login field stays on. Then MIN, reload the popup, and the charm is still the thing on screen. Click it to open the egg again.
 - **Spaces.** `cargo test --manifest-path app/src-tauri/Cargo.toml --lib fullscreen_policy` passes. The policy opens on launch, does not hide on blur, is transparent, undecorated, always on top, on every Space, and is a non-activating panel at level 25 (`NSStatusWindowLevel`) with collection behavior `canJoinAllSpaces | stationary | fullScreenAuxiliary` (`1 | 16 | 256`).
-- **Shape.** The body and the shell backgrounds are transparent, the body has no border, the egg path does not cover the corner at (2, 2) and does cover (240, 360), the LCD fill is opaque, the shell box is 480 by 720, and the bridge was asked to size the window to that box. Evidence gains `widget.png`.
-- **Login.** Open settings. LAUNCH AT LOGIN is pressed. Turn it off, reload, and it is still off. Turn it on and leave settings.
+- **Shape.** The body and the shell backgrounds are transparent, the body has no border, the egg path does not cover the corner at (2, 2) and does cover (240, 360), the LCD fill is opaque, the shell box is 400 by 500, and the bridge was asked to size the window to that box. Evidence gains `widget.png`.
+- **Login.** Open settings with button C. LAUNCH AT LOGIN is pressed. Turn it off, reload, and it is still off. Turn it on and press C to leave settings.
 
 ## Gotchas
 

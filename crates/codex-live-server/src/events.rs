@@ -115,6 +115,9 @@ mod tests {
             nickname: None,
             state,
             current_activity: "finished".into(),
+            plain_activity: "Finished".into(),
+            steps: vec![],
+            attention: Attention::Finished,
             recent_log: vec![],
             tokens: Tokens {
                 cached_input: 0,

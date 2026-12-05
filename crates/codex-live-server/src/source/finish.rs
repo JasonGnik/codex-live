@@ -3,6 +3,7 @@
 
 use super::SnapshotRequest;
 use crate::naming::BotMap;
+use crate::phrase::{describe, Observation};
 use crate::state::{current_activity, derive_state, LastEvent, StateInput};
 use crate::time::iso_from_ms;
 use codex_live_types::{Agent, Liveness, LogEntry, Provider, Tokens};
@@ -25,6 +26,8 @@ pub struct Observed {
     pub last_event: LastEvent,
     pub last_text: Option<String>,
     pub log: Vec<LogEntry>,
+    /// Tool, command, and file names already stripped of prompt text.
+    pub observation: Observation,
     pub tokens: Tokens,
     /// Set when a running process's cwd is this session's cwd.
     pub live: bool,
@@ -155,6 +158,7 @@ fn to_agent(
     let kids = children.remove(&row.id).unwrap_or_default();
     let parent_id = row.parent_id.filter(|p| p != &row.id);
     let depth = u32::from(parent_id.is_some());
+    let (plain_activity, steps, attention) = describe(provider, &row.observation, state);
     Agent {
         id: row.id,
         parent_id,
@@ -170,6 +174,9 @@ fn to_agent(
             row.last_text.as_deref(),
             quiet_secs,
         ),
+        plain_activity,
+        steps,
+        attention,
         recent_log: row.log,
         tokens: row.tokens,
         model: row.model,

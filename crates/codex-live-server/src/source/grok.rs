@@ -17,6 +17,7 @@ use super::finish::{finish, Observed};
 use super::read::{self, mtime_ms};
 use super::{absent, SessionSource, SnapshotRequest, SourceHealth, SourceSnapshot};
 use crate::naming::BotMap;
+use crate::phrase::Observation;
 use crate::procfs;
 use crate::redact::clean;
 use crate::state::LastEvent;
@@ -168,9 +169,15 @@ fn parse_session(dir: &Path, group_cwd: Option<&str>) -> Option<Observed> {
     let nickname = read::str_field(&summary, &["agent_name", "agentName"]).map(|n| clean(&n));
     let started = time_field(&summary, &["created_at", "createdAt"]).unwrap_or(0);
     let mut last = time_field(&summary, &["updated_at", "updatedAt"]).unwrap_or(started);
-    let (log, last_event, last_text, update_ms) = match updates {
+    let (log, last_event, last_text, update_ms, observation) = match updates {
         Some(text) => parse_updates(&text),
-        None => (Vec::new(), LastEvent::None, None, None),
+        None => (
+            Vec::new(),
+            LastEvent::None,
+            None,
+            None,
+            Observation::default(),
+        ),
     };
     if let Some(ms) = update_ms {
         last = last.max(ms);
@@ -191,15 +198,25 @@ fn parse_session(dir: &Path, group_cwd: Option<&str>) -> Option<Observed> {
         last_event,
         last_text,
         log,
+        observation,
         tokens,
         live: false,
         pid: None,
     })
 }
 
-fn parse_updates(text: &str) -> (Vec<LogEntry>, LastEvent, Option<String>, Option<i64>) {
+fn parse_updates(
+    text: &str,
+) -> (
+    Vec<LogEntry>,
+    LastEvent,
+    Option<String>,
+    Option<i64>,
+    Observation,
+) {
     let mut log = Vec::new();
     let mut last_event = LastEvent::None;
+    let mut observation = Observation::default();
     let mut last_text = None;
     let mut last_ms = None;
     for line in text.lines() {
@@ -221,11 +238,13 @@ fn parse_updates(text: &str) -> (Vec<LogEntry>, LastEvent, Option<String>, Optio
         match kind {
             "user_message_chunk" => {}
             "agent_thought_chunk" => {
+                observation.note_thinking();
                 last_event = LastEvent::Reasoning;
                 log.push(entry(&ts, LogKind::Reasoning, "thinking"));
             }
             "agent_message_chunk" => {
                 if last_event != LastEvent::ToolRunning {
+                    observation.note_thinking();
                     last_event = LastEvent::AssistantMessage;
                 }
                 log.push(entry(&ts, LogKind::Message, "reply"));
@@ -236,6 +255,7 @@ fn parse_updates(text: &str) -> (Vec<LogEntry>, LastEvent, Option<String>, Optio
                     .or_else(|| update.get("name"))
                     .and_then(Value::as_str)
                     .unwrap_or("tool");
+                observation.note_tool(Provider::Grok, name, &safe_tool_input(update));
                 let status = update.get("status").and_then(Value::as_str).unwrap_or("");
                 let running = matches!(status, "in_progress" | "pending");
                 let text = clean(name);
@@ -249,13 +269,36 @@ fn parse_updates(text: &str) -> (Vec<LogEntry>, LastEvent, Option<String>, Optio
                 }
             }
             "turn_completed" => {
+                observation.note_settled();
                 last_event = LastEvent::TurnComplete;
                 log.push(entry(&ts, LogKind::Complete, "turn complete"));
             }
             _ => {}
         }
     }
-    (log, last_event, last_text, last_ms)
+    (log, last_event, last_text, last_ms, observation)
+}
+
+/// Command, path, and plan keys only. `rawInput`, `title`, and message text stay out.
+fn safe_tool_input(update: &Value) -> Value {
+    let mut input = serde_json::Map::new();
+    for key in [
+        "command",
+        "cmd",
+        "plan",
+        "steps",
+        "todos",
+        "path",
+        "file_path",
+        "file",
+        "paths",
+        "files",
+    ] {
+        if let Some(value) = update.get(key) {
+            input.insert(key.to_string(), value.clone());
+        }
+    }
+    Value::Object(input)
 }
 
 fn entry(ts: &str, kind: LogKind, text: &str) -> LogEntry {

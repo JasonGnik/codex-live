@@ -1,0 +1,496 @@
+//! One phrase table. Parsers hand in a tool name, a command, and file names they already
+//! decided are safe. This module is the only place those become a sentence.
+//!
+//! Each provider has its own tool-name table, because the same idea is spelled differently
+//! (`shell` / `Bash` / `run_shell`). The sentences themselves are shared: `Running tests`,
+//! `Editing feed.rs`, `Reading 12 files`, `Waiting for approval`, `Opening a PR`, `Thinking`.
+//! Nothing here copies a prompt, an argument blob, or a secret. File names are basenames
+//! that already passed [`redact::clean`].
+
+use crate::redact::clean;
+use codex_live_types::{AgentState, Attention, Provider, Step, StepStatus};
+use serde_json::Value;
+
+const LABEL_MAX: usize = 60;
+const STEP_MAX: usize = 12;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Shell,
+    Edit,
+    Read,
+    Plan,
+    Approval,
+    Other,
+}
+
+/// What the latest event was, after the parser dropped prompt text.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Observation {
+    pub tool: String,
+    pub command: String,
+    pub file: String,
+    pub file_count: u32,
+    pub thinking: bool,
+    pub waiting: bool,
+    pub steps: Vec<Step>,
+}
+
+impl Observation {
+    /// A tool call whose arguments are already a JSON object (or null).
+    pub fn note_tool(&mut self, provider: Provider, name: &str, input: &Value) {
+        let class = class_for(provider, name);
+        match class {
+            Class::Plan => {
+                let steps = steps_from(input);
+                if !steps.is_empty() {
+                    self.steps = steps;
+                }
+            }
+            Class::Approval => {
+                self.waiting = true;
+            }
+            Class::Shell | Class::Edit | Class::Read | Class::Other => {
+                self.waiting = false;
+                self.thinking = false;
+                self.tool = name.to_string();
+                self.command = command_from(input);
+                let files = files_from(input);
+                self.file_count = files.len() as u32;
+                self.file = files.into_iter().next().unwrap_or_default();
+            }
+        }
+    }
+
+    /// Shell command the parser already flattened (`bash -lc "<script>"` is just the script).
+    pub fn note_command(&mut self, provider: Provider, name: &str, command: &str) {
+        let input = serde_json::json!({ "command": command });
+        self.note_tool(provider, name, &input);
+    }
+
+    /// `apply_patch` body. Only `*** Add|Update|Delete File:` lines are read.
+    pub fn note_patch(&mut self, provider: Provider, name: &str, patch: &str) {
+        let files: Vec<String> = patch
+            .lines()
+            .filter_map(|line| {
+                ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
+                    .iter()
+                    .find_map(|prefix| line.strip_prefix(prefix))
+            })
+            .filter_map(basename)
+            .collect();
+        self.waiting = false;
+        self.thinking = false;
+        self.tool = name.to_string();
+        self.command.clear();
+        self.file_count = files.len() as u32;
+        self.file = files.into_iter().next().unwrap_or_default();
+        let _ = provider;
+    }
+
+    pub fn note_thinking(&mut self) {
+        self.thinking = true;
+        self.tool.clear();
+        self.command.clear();
+        self.file.clear();
+        self.file_count = 0;
+    }
+
+    /// A turn finished. Waiting-on-a-person ends with it.
+    pub fn note_settled(&mut self) {
+        self.waiting = false;
+        self.thinking = false;
+        self.tool.clear();
+        self.command.clear();
+        self.file.clear();
+        self.file_count = 0;
+    }
+}
+
+/// `(plain_activity, steps, attention)`.
+pub fn describe(
+    provider: Provider,
+    obs: &Observation,
+    state: AgentState,
+) -> (String, Vec<Step>, Attention) {
+    let attention = if obs.waiting {
+        Attention::NeedsYou
+    } else {
+        match state {
+            AgentState::Error => Attention::Error,
+            AgentState::Done => Attention::Finished,
+            _ => Attention::None,
+        }
+    };
+    let phrase = if obs.waiting {
+        "Waiting for approval".to_string()
+    } else {
+        match state {
+            AgentState::Done => "Finished".to_string(),
+            AgentState::Error => "Error".to_string(),
+            AgentState::Idle => "Idle".to_string(),
+            _ => phrase_for(provider, obs, state),
+        }
+    };
+    (phrase, obs.steps.clone(), attention)
+}
+
+fn phrase_for(provider: Provider, obs: &Observation, state: AgentState) -> String {
+    if let Some(line) = command_phrase(&obs.command) {
+        return line.to_string();
+    }
+    if !obs.tool.is_empty() {
+        return match class_for(provider, &obs.tool) {
+            Class::Edit => {
+                if obs.file_count > 1 {
+                    format!("Editing {} files", obs.file_count)
+                } else if !obs.file.is_empty() {
+                    format!("Editing {}", obs.file)
+                } else {
+                    "Editing a file".to_string()
+                }
+            }
+            Class::Read => {
+                if obs.file_count > 1 {
+                    format!("Reading {} files", obs.file_count)
+                } else if !obs.file.is_empty() {
+                    format!("Reading {}", obs.file)
+                } else {
+                    "Reading files".to_string()
+                }
+            }
+            Class::Shell | Class::Other => "Working".to_string(),
+            Class::Plan | Class::Approval => {
+                if state == AgentState::Thinking {
+                    "Thinking".to_string()
+                } else {
+                    "Working".to_string()
+                }
+            }
+        };
+    }
+    if obs.thinking || state == AgentState::Thinking {
+        "Thinking".to_string()
+    } else {
+        "Working".to_string()
+    }
+}
+
+/// Tool name → class. One arm per provider, because the names are not a shared vocabulary.
+fn class_for(provider: Provider, name: &str) -> Class {
+    let tool = name.to_ascii_lowercase().replace('-', "_");
+    match provider {
+        Provider::Codex => match tool.as_str() {
+            "shell" | "exec_command" | "local_shell" | "bash" => Class::Shell,
+            "apply_patch" | "write" | "str_replace" | "edit" => Class::Edit,
+            "read_file" | "read" | "grep" | "glob" => Class::Read,
+            "update_plan" | "plan" => Class::Plan,
+            "exec_approval_request" | "apply_patch_approval_request" | "request_user_input" => {
+                Class::Approval
+            }
+            _ => Class::Other,
+        },
+        Provider::Claude => match tool.as_str() {
+            "bash" | "shell" | "powershell" => Class::Shell,
+            "edit" | "write" | "multiedit" | "notebookedit" | "strreplace" => Class::Edit,
+            "read" | "grep" | "glob" => Class::Read,
+            "todowrite" | "todo_write" => Class::Plan,
+            "askuserquestion" | "request_user_input" => Class::Approval,
+            _ => Class::Other,
+        },
+        Provider::Gemini => match tool.as_str() {
+            "run_shell" | "shell" | "bash" => Class::Shell,
+            "write_file" | "edit" | "replace" => Class::Edit,
+            "read_file" | "read_many_files" | "read" | "grep" | "glob" => Class::Read,
+            // Gemini's transcripts in this feed do not record a plan tool.
+            _ => Class::Other,
+        },
+        Provider::Grok => match tool.as_str() {
+            "shell" | "bash" | "exec" | "run_shell" => Class::Shell,
+            "edit" | "write" | "apply_patch" | "write_file" => Class::Edit,
+            "read" | "grep" | "glob" | "read_file" => Class::Read,
+            "update_plan" | "plan" | "todowrite" => Class::Plan,
+            "approval" | "request_user_input" | "ask_user" => Class::Approval,
+            _ => Class::Other,
+        },
+    }
+}
+
+fn command_phrase(command: &str) -> Option<&'static str> {
+    if command.is_empty() {
+        return None;
+    }
+    let c = command.to_ascii_lowercase();
+    const TESTS: &[&str] = &[
+        "cargo test",
+        "cargo nextest",
+        "npm test",
+        "pnpm test",
+        "yarn test",
+        "bun test",
+        "pytest",
+        "go test",
+        "vitest",
+        "jest",
+    ];
+    if TESTS.iter().any(|needle| c.contains(needle)) {
+        return Some("Running tests");
+    }
+    if c.contains("gh pr create") || c.contains("gh pr edit") || c.contains("hub pull-request") {
+        return Some("Opening a PR");
+    }
+    None
+}
+
+fn command_from(input: &Value) -> String {
+    let Some(map) = object(input) else {
+        return String::new();
+    };
+    for key in ["command", "cmd"] {
+        let text = match map.get(key) {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Array(parts)) => flatten_argv(parts),
+            _ => String::new(),
+        };
+        if !text.is_empty() {
+            return clip(&clean(&text));
+        }
+    }
+    String::new()
+}
+
+fn flatten_argv(parts: &[Value]) -> String {
+    let parts: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
+    match parts.as_slice() {
+        [_, flag, script] if matches!(*flag, "-c" | "-lc" | "-ic") => (*script).to_string(),
+        _ => parts.join(" "),
+    }
+}
+
+fn files_from(input: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(map) = object(input) else {
+        return out;
+    };
+    for key in [
+        "path",
+        "file_path",
+        "file",
+        "target_file",
+        "notebook_path",
+        "paths",
+        "files",
+    ] {
+        if let Some(value) = map.get(key) {
+            collect_files(value, &mut out);
+        }
+    }
+    out
+}
+
+fn collect_files(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(s) => {
+            if let Some(name) = basename(s) {
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_files(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn basename(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let base = clean(base);
+    if base.is_empty() || base.len() > 48 {
+        return None;
+    }
+    if !base
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+    {
+        return None;
+    }
+    if base.starts_with('.') || !base.contains('.') {
+        return None;
+    }
+    Some(base)
+}
+
+fn steps_from(input: &Value) -> Vec<Step> {
+    let Some(map) = object(input) else {
+        return Vec::new();
+    };
+    for key in ["plan", "steps", "todos", "items"] {
+        if let Some(Value::Array(items)) = map.get(key) {
+            return items.iter().filter_map(step_from).take(STEP_MAX).collect();
+        }
+    }
+    Vec::new()
+}
+
+fn step_from(item: &Value) -> Option<Step> {
+    let label = ["step", "content", "label", "text"]
+        .iter()
+        .find_map(|key| {
+            item.get(*key)
+                .and_then(Value::as_str)
+                .map(|s| clip_chars(&clean(&s.replace('\n', " ")), LABEL_MAX))
+        })?;
+    let label = label.trim().to_string();
+    if label.is_empty() {
+        return None;
+    }
+    let status = item
+        .get("status")
+        .and_then(Value::as_str)
+        .map(step_status)
+        .unwrap_or(StepStatus::Todo);
+    Some(Step { label, status })
+}
+
+fn step_status(raw: &str) -> StepStatus {
+    match raw.to_ascii_lowercase().replace('-', "_").as_str() {
+        "completed" | "complete" | "done" | "finished" => StepStatus::Done,
+        "in_progress" | "current" | "running" | "active" => StepStatus::Current,
+        _ => StepStatus::Todo,
+    }
+}
+
+fn object(input: &Value) -> Option<serde_json::Map<String, Value>> {
+    match input {
+        Value::Object(map) => Some(map.clone()),
+        Value::String(s) => match serde_json::from_str::<Value>(s) {
+            Ok(Value::Object(map)) => Some(map),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn clip(s: &str) -> String {
+    clip_chars(s, 240)
+}
+
+fn clip_chars(s: &str, max: usize) -> String {
+    s.trim().chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn provider(name: &str) -> Provider {
+        match name {
+            "codex" => Provider::Codex,
+            "claude" => Provider::Claude,
+            "gemini" => Provider::Gemini,
+            "grok" => Provider::Grok,
+            other => panic!("provider {other}"),
+        }
+    }
+
+    fn state(name: &str) -> AgentState {
+        match name {
+            "working" => AgentState::Working,
+            "thinking" => AgentState::Thinking,
+            "idle" => AgentState::Idle,
+            "done" => AgentState::Done,
+            "error" => AgentState::Error,
+            other => panic!("state {other}"),
+        }
+    }
+
+    #[test]
+    fn phrase_table_and_steps_from_redacted_fixtures() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/activity");
+        let cases = [
+            ("codex-tests.json", "Running tests", Attention::None, 0),
+            ("codex-edit.json", "Editing feed.rs", Attention::None, 0),
+            ("codex-read.json", "Reading 12 files", Attention::None, 0),
+            ("codex-pr.json", "Opening a PR", Attention::None, 0),
+            ("codex-plan.json", "Thinking", Attention::None, 3),
+            (
+                "codex-approval.json",
+                "Waiting for approval",
+                Attention::NeedsYou,
+                0,
+            ),
+            ("claude-tests.json", "Running tests", Attention::None, 0),
+            ("claude-todo.json", "Thinking", Attention::None, 2),
+            ("gemini-edit.json", "Editing feed.rs", Attention::None, 0),
+            ("gemini-no-plan.json", "Thinking", Attention::None, 0),
+            ("grok-tests.json", "Running tests", Attention::None, 0),
+            (
+                "grok-approval.json",
+                "Waiting for approval",
+                Attention::NeedsYou,
+                0,
+            ),
+        ];
+        for (file, phrase, attention, steps) in cases {
+            let raw =
+                fs::read_to_string(dir.join(file)).unwrap_or_else(|err| panic!("{file}: {err}"));
+            let v: Value = serde_json::from_str(&raw).unwrap();
+            let provider = provider(v["provider"].as_str().unwrap());
+            let state = state(v["state"].as_str().unwrap_or("working"));
+            let mut obs = Observation::default();
+            if v["thinking"].as_bool() == Some(true) {
+                obs.note_thinking();
+            } else if v["settled"].as_bool() == Some(true) {
+                obs.note_settled();
+            } else {
+                obs.note_tool(provider, v["tool"].as_str().unwrap_or(""), &v["input"]);
+            }
+            let (got, got_steps, got_att) = describe(provider, &obs, state);
+            assert_eq!(got, phrase, "{file}");
+            assert_eq!(got_att, attention, "{file}");
+            assert_eq!(got_steps.len(), steps, "{file}");
+            let dumped = serde_json::to_string(&got_steps).unwrap();
+            assert!(!dumped.contains("do-not-read"), "{file}");
+            assert!(!got.contains("do-not-read"), "{file}");
+        }
+    }
+
+    #[test]
+    fn secrets_in_a_filename_do_not_become_the_phrase() {
+        let mut obs = Observation::default();
+        obs.note_tool(
+            Provider::Codex,
+            "apply_patch",
+            &serde_json::json!({"path": "src/sk-live1234567890.rs", "prompt": "do-not-read this prompt"}),
+        );
+        let (phrase, _, _) = describe(Provider::Codex, &obs, AgentState::Working);
+        assert_eq!(phrase, "Editing a file");
+        assert!(!phrase.contains("sk-"));
+        assert!(!phrase.contains("do-not-read"));
+    }
+
+    #[test]
+    fn a_plan_does_not_wipe_the_current_phrase() {
+        let mut obs = Observation::default();
+        obs.note_command(Provider::Codex, "shell", "cargo test -p codex-live-server");
+        obs.note_tool(
+            Provider::Codex,
+            "update_plan",
+            &serde_json::json!({"plan": [{"step": "Run tests", "status": "in_progress"}]}),
+        );
+        let (phrase, steps, _) = describe(Provider::Codex, &obs, AgentState::Working);
+        assert_eq!(phrase, "Running tests");
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].status, StepStatus::Current);
+    }
+}

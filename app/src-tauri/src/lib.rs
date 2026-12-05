@@ -1,7 +1,7 @@
-//! Codex Live widget. A frameless transparent window, shown on launch, with a menu-bar
+//! Grokagatchi widget. A frameless transparent window, shown on launch, with a menu-bar
 //! tray as a second way to show, hide, and quit. The webview only renders the
 //! [`feed::FeedSnapshot`] it is sent; all networking is in `feed.rs`. Window and login
-//! calls stay in [`desktop`].
+//! calls stay in [`desktop`]. The crate name stays `codex-live-app`.
 
 mod config;
 mod desktop;
@@ -19,7 +19,8 @@ use window::{Placement, WindowChrome, WindowSnapshot};
 struct AppState {
     config: Mutex<Config>,
     servers: watch::Sender<Vec<String>>,
-    /// `false` asks the server for active agents only. `true` is the last 24 hours.
+    /// `true` (the default) is the last 24 hours, so the nap zone can list sleepers.
+    /// `false` asks the server for active agents only.
     recent: watch::Sender<bool>,
     retry: Arc<Notify>,
     feed: feed::Shared,
@@ -75,6 +76,29 @@ fn get_settings(state: State<AppState>) -> LocalSettings {
 }
 
 #[tauri::command]
+fn set_appearance(
+    app: AppHandle,
+    state: State<AppState>,
+    settings: LocalSettings,
+) -> Result<LocalSettings, String> {
+    let settings = settings::store(&app, settings)?;
+    *state.appearance.lock().unwrap() = settings.clone();
+    Ok(settings)
+}
+
+/// One native notification. The webview decides when an attention value is new.
+#[tauri::command]
+fn notify(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 fn window_state(state: State<AppState>) -> WindowSnapshot {
     state.chrome.lock().unwrap().snapshot()
 }
@@ -127,13 +151,13 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let quit = MenuItem::with_id(app, "quit", "Quit Codex Live", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Grokagatchi", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&quit])?;
     TrayIconBuilder::with_id("main")
         .icon_templated(tauri::image::Image::from_bytes(include_bytes!(
             "../icons/tray-template.png"
         ))?)
-        .tooltip("Codex Live")
+        .tooltip("Grokagatchi")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
@@ -167,10 +191,12 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().plugin(tauri_plugin_autostart::init(
-        tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-        None,
-    ));
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ));
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_nspanel::init());
 
@@ -183,6 +209,8 @@ pub fn run() {
             set_recent,
             quit,
             get_settings,
+            set_appearance,
+            notify,
             window_state,
             set_placement,
             set_launch_at_login,
@@ -192,7 +220,7 @@ pub fn run() {
         .setup(|app| {
             let config = config::load(app.handle());
             let (servers, rx) = watch::channel(config.servers.clone());
-            let (recent_tx, recent_rx) = watch::channel(false);
+            let (recent_tx, recent_rx) = watch::channel(true);
             let shared: feed::Shared = Arc::new(Mutex::new(feed::initial(&config.servers[0])));
             let retry = Arc::new(Notify::new());
 
@@ -253,5 +281,5 @@ pub fn run() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("error while running Codex Live");
+        .expect("error while running Grokagatchi");
 }
