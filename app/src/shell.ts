@@ -198,21 +198,19 @@ function shellSvg(skin: Skin): string {
   const fy = LCD.y - 18;
   const fw = LCD.width + 36;
   const fh = LCD.height + 36;
-  // Centers. BACK and NEXT sit under the caps; HOME fits on the lower middle cap.
-  const buttons: { id: string; label: string; x: number; y: number; under: boolean }[] = [
-    { id: "back", label: "◂ BACK", x: 132, y: 452, under: true },
-    { id: "home", label: "HOME", x: 200, y: 466, under: false },
-    { id: "page", label: "NEXT ▸", x: 268, y: 452, under: true },
+  // Centers. The word sits on the cap. Arrows don't fit inside it at 8px.
+  const buttons: { id: string; label: string; x: number; y: number }[] = [
+    { id: "back", label: "BACK", x: 132, y: 452 },
+    { id: "home", label: "HOME", x: 200, y: 466 },
+    { id: "page", label: "NEXT", x: 268, y: 452 },
   ];
   const btns = buttons
-    .map(({ id: which, label, x, y, under }) => {
+    .map(({ id: which, label, x, y }) => {
       const cap =
-        `<g class="btn ${which}"><circle cx="${x}" cy="${y + 2.5}" r="17" fill="rgba(0,0,0,.28)"/>` +
-        `<circle cx="${x}" cy="${y}" r="17" fill="url(#bt${id})" stroke="${skin.btnRim}" stroke-width="1.5"/>` +
-        `<ellipse cx="${x - 5}" cy="${y - 7}" rx="6" ry="3.2" fill="#fff" fill-opacity=".55"/>`;
-      const text = under
-        ? `<text x="${x}" y="${y + 32}" text-anchor="middle" class="cap" fill="${skin.ink}">${label}</text>`
-        : `<text x="${x}" y="${y + 4}" text-anchor="middle" class="cap on" fill="#17171c">${label}</text>`;
+        `<g class="btn ${which}"><circle cx="${x}" cy="${y + 2.5}" r="22" fill="rgba(0,0,0,.28)"/>` +
+        `<circle cx="${x}" cy="${y}" r="22" fill="url(#bt${id})" stroke="${skin.btnRim}" stroke-width="1.5"/>` +
+        `<ellipse cx="${x - 6}" cy="${y - 8}" rx="7" ry="3.2" fill="#fff" fill-opacity=".55"/>`;
+      const text = `<text x="${x}" y="${y + 1}" text-anchor="middle" dominant-baseline="central" class="cap" fill="#17171c">${label}</text>`;
       return `${cap}${text}</g>`;
     })
     .join("");
@@ -275,9 +273,9 @@ function paintTokens(skin: Skin) {
 }
 
 const HITS = [
-  { act: "back", label: "Back", x: 115, y: 435 },
-  { act: "home", label: "Home", x: 183, y: 449 },
-  { act: "page", label: "Next page", x: 251, y: 435 },
+  { act: "back", label: "Back", x: 110, y: 430 },
+  { act: "home", label: "Home", x: 178, y: 444 },
+  { act: "page", label: "Next page", x: 246, y: 430 },
   { act: "collapse", label: "Minimize to charm", x: 300, y: 108, small: true },
   { act: "collapse", label: "Minimize to charm", x: 187, y: 7, small: true },
 ];
@@ -329,7 +327,7 @@ export function installShell(device: HTMLElement, id: string = DEFAULT_SHELL_ID)
   const slot = host.querySelector(".slot");
   if (slot) {
     slot.innerHTML = HITS.map((hit) => {
-      const size = hit.small ? 22 : 34;
+      const size = hit.small ? 22 : 44;
       return `<button type="button" class="hit" data-act="${hit.act}" data-tauri-drag-region="false" aria-label="${hit.label}" style="left:${hit.x}px;top:${hit.y}px;width:${size}px;height:${size}px"></button>`;
     }).join("");
   }

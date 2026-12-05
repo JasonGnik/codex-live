@@ -10,7 +10,9 @@ The popup is a frameless shell on the desktop. It is on screen when the app open
 - `widget-position` saves placement and logical position, and a reloaded popup is still the charm.
 - `widget-spaces` locks the macOS panel policy: always on top, every Space, full-screen auxiliary, status level.
 - `widget-shape` is a transparent window sized to the egg, with the screen inside the shell and the corner outside it.
-- `widget-resize` scales the egg from a dotted corner grip. Hover shows the size, the drag keeps the 400 by 500 ratio, and the scale is remembered. The Chrome drive uses the CSS fallback because the bridge has no `prepare_resize`. The app calls `prepare_resize` and then `startResizeDragging` for the south-east corner. A Mac still has to drag that grip on the egg and in screen-only: the window grows and shrinks, the egg keeps 400:500, the size survives relaunch, and the charm does not resize. Cmd or Ctrl Plus, Minus, and 0, and the Settings size row, step 100, 150, and 200 percent.
+- `widget-resize` scales the egg from a dotted corner grip. Hover shows the size, the drag keeps the 400 by 500 ratio, and the scale is remembered. The grip commits that scale in either direction. `prepare_resize` arms the minimum and maximum. macOS does not implement `startResizeDragging`, so the grip does not call it.
+- `widget-shrink` drags the grip down from 150% to a smaller size and then to the 100% minimum, for the egg and for the screen-only window. Cmd or Ctrl Minus does the same step.
+- `widget-grip` gives the corner a hit of at least 24 by 24 pixels inside the egg, with a resize cursor and a hover state. In screen-only the same grip stays inside the rounded screen, clear of the transparent corner.
 - `widget-screen` double-clicks the LCD into a screen-only window that reflows wider than the shell LCD, and double-clicks back. The mode is remembered.
 - `widget-login` toggles launch at login and keeps the choice after a reload.
 
@@ -43,7 +45,7 @@ Preconditions:
 ## Gotchas
 
 - This drive runs in Chrome, not in the Tauri window. The bridge stands in for `window.json`, `drag_window`, `set_scale`, and `set_screen`. It does not create an NSPanel.
-- The corner grips own the outer 16 pixels. A drag there scales the device. A drag further in moves the window.
+- The resize grip is a 28px target inside the egg, not the transparent corner. A drag there scales the device. A drag on the shell moves the window.
 - `fullscreen_policy` locks the numbers the macOS code passes to AppKit. `nspanel_bits_match_policy` runs only on a Mac and checks those numbers against `tauri-nspanel`. Neither test can put a window over a full-screen app. That still needs a person, on a Mac, with a full-screen app in front.
 - Launch at login in this drive is the saved flag. The real app also calls `tauri-plugin-autostart`. A person has to log out and back in to see the app start.
 - The tray icon, the missing Dock icon, and the transparent window corners against a real desktop are the same kind of check: the policy and the CSS are what this drive can see.

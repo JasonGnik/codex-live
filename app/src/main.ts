@@ -35,6 +35,8 @@ let chrome: WindowState = {
 let ui: Device = fresh();
 let settingsError = "";
 let testResult = "";
+let plainResult = "";
+let resultTimer = 0;
 let visible = !document.hidden;
 let charmDragged = false;
 const acked = new Set<string>();
@@ -241,16 +243,44 @@ async function resizeBy(dir: 1 | -1 | 0) {
 }
 
 function advancedStatus(): string {
-  if (!snap) return "";
-  if (snap.status === "live") {
+  if (snap?.status === "live") {
+    plainResult = "";
     const ms = snap.summary?.updated_at_ms;
     if (!ms) return "✓ Connected";
     const mins = Math.max(0, Math.round((Date.now() - ms) / 60000));
     const ago = mins < 1 ? "just now" : mins === 1 ? "1 min ago" : `${mins} min ago`;
     return `✓ Connected · last update ${ago}`;
   }
-  if (snap.status === "offline") return "Not connected";
+  if (plainResult) return plainResult;
+  if (snap?.status === "offline") return "Can't reach your server";
   return "Connecting";
+}
+
+function applySaved(saved: Config) {
+  config = { servers: Array.isArray(saved?.servers) ? saved.servers : [] };
+  configReady = true;
+  settingsError = "";
+}
+
+function armResult() {
+  window.clearTimeout(resultTimer);
+  resultTimer = window.setTimeout(() => {
+    if (snap?.status === "live" || snap?.status === "offline") return;
+    plainResult = "Can't reach your server";
+    paintAdvanced(true);
+  }, 5000);
+}
+
+async function watchDesk() {
+  await listen<FeedSnapshot>("feed", (event) => {
+    snap = event.payload;
+    if (snap.status === "live") plainResult = "";
+    render();
+  });
+  await listen<Config>("config", (event) => {
+    applySaved(event.payload);
+    render();
+  });
 }
 
 function paintAdvanced(force = false) {
@@ -258,7 +288,9 @@ function paintAdvanced(force = false) {
   if (!host || host.hidden) return;
   const field = host.querySelector("textarea");
   if (!force && field && document.activeElement === field) return;
-  const typed = settingsError && field ? field.value : config.servers.join("\n");
+  const saved = config.servers.join("\n");
+  // A feed tick must not throw away an address that has not been saved yet.
+  const typed = field && field.value !== saved ? field.value : saved;
   host.innerHTML = advancedHtml(typed, advancedStatus(), settingsError, chrome.launch_at_login, testResult);
 }
 
@@ -343,10 +375,16 @@ document.addEventListener("click", async (event) => {
   if (act === "save") {
     const text = (document.getElementById("servers") as HTMLTextAreaElement | null)?.value ?? "";
     try {
-      config = await invoke<Config>("set_servers", { servers: text.split("\n") });
+      applySaved(await invoke<Config>("set_servers", { servers: text.split("\n") }));
+      plainResult = "";
+      armResult();
+      const field = document.getElementById("servers") as HTMLTextAreaElement | null;
+      if (field) field.value = config.servers.join("\n");
       goMain();
+      paintAdvanced(true);
     } catch (err) {
       settingsError = String(err);
+      paintAdvanced(true);
       render();
     }
     return;
@@ -409,13 +447,14 @@ document.addEventListener("click", async (event) => {
     return;
   }
   if (adv === "test") {
-    await invoke("retry_now");
+    const text = (document.getElementById("servers") as HTMLTextAreaElement | null)?.value ?? "";
+    const url = text.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
     try {
-      snap = await invoke<FeedSnapshot>("feed_snapshot");
-    } catch {
-      // The panel keeps the last status.
+      testResult = await invoke<string>("test_server", { url });
+    } catch (err) {
+      testResult = String(err);
     }
-    testResult = snap?.status === "live" ? "" : snap?.error ?? "No answer";
+    plainResult = testResult === "Connected" ? "✓ Connected" : "Can't reach your server";
     paintAdvanced(true);
     return;
   }
@@ -537,17 +576,6 @@ document.addEventListener("pointerout", (event) => {
   hideTip();
 });
 
-async function beginNativeResize(): Promise<boolean> {
-  try {
-    await invoke("prepare_resize");
-  } catch {
-    return false;
-  }
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  await getCurrentWindow().startResizeDragging("SouthEast");
-  return true;
-}
-
 document.addEventListener("pointerdown", (event) => {
   const handle = (event.target as HTMLElement).closest<HTMLElement>(".grip");
   if (!handle || event.button !== 0 || document.body.dataset.placement === "collapsed") return;
@@ -566,12 +594,8 @@ document.addEventListener("pointerdown", (event) => {
     next: start,
   };
   showTip(tipText(start));
-  const token = grip;
-  void beginNativeResize().then((native) => {
-    if (!native || grip !== token) return;
-    grip = null;
-    applyChrome(chrome);
-  });
+  handle.setPointerCapture(event.pointerId);
+  void invoke("prepare_resize").catch(() => undefined);
 });
 
 document.addEventListener("pointermove", (event) => {
@@ -587,7 +611,7 @@ document.addEventListener("pointermove", (event) => {
   showTip(tipText(grip.next));
 });
 
-document.addEventListener("pointerup", () => {
+function endGrip() {
   if (!grip) return;
   const next = grip.next;
   grip = null;
@@ -597,7 +621,10 @@ document.addEventListener("pointerup", () => {
     applyChrome(chrome);
     await fit();
   });
-});
+}
+
+document.addEventListener("pointerup", endGrip);
+document.addEventListener("pointercancel", endGrip);
 
 document.addEventListener("dblclick", (event) => {
   const target = event.target as HTMLElement;
@@ -675,11 +702,13 @@ async function startAdvanced() {
   } catch {
     config = { servers: [] };
   }
+  configReady = true;
   try {
     snap = await invoke<FeedSnapshot>("feed_snapshot");
   } catch {
     snap = undefined;
   }
+  await watchDesk();
   showInlineAdvanced();
 }
 
@@ -690,10 +719,7 @@ async function start() {
   }
   document.title = "Grokagatchi";
   applyChrome(chrome);
-  await listen<FeedSnapshot>("feed", (event) => {
-    snap = event.payload;
-    render();
-  });
+  await watchDesk();
   await listen<boolean>("popup-visible", (event) => {
     visible = event.payload;
     render();

@@ -84,25 +84,26 @@ body[data-placement="collapsed"] #device {
 }
 .grip {
   position: absolute;
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
   z-index: 6;
   padding: 0;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   display: flex;
   align-items: center;
   justify-content: center;
-  opacity: 0;
+  opacity: 0.9;
+  cursor: nwse-resize;
+  touch-action: none;
 }
-.grip.nw { left: 0; top: 0; cursor: nwse-resize; }
-.grip.ne { right: 0; top: 0; cursor: nesw-resize; }
-.grip.sw { left: 0; bottom: 0; cursor: nesw-resize; }
-.grip.se { right: 2px; bottom: 2px; cursor: nwse-resize; }
+.grip svg { width: 14px; height: 14px; }
+.grip.se { left: 320px; top: 388px; }
 .grip.se:hover,
-.grip.se:focus-visible { opacity: 1; }
+.grip.se:focus-visible { opacity: 1; background: rgba(255, 255, 255, 0.28); }
 body[data-placement="collapsed"] .grip { display: none; }
-body[data-surface="screen"] .grip.se { right: 6px; bottom: 5px; }
+body[data-surface="screen"] .grip.se { left: auto; top: auto; right: 16px; bottom: 16px; }
 body[data-surface="screen"] #shell {
   width: 316px;
   height: auto;
@@ -171,8 +172,7 @@ body[data-surface="screen"] .sohint { display: block; }
 }
 .c-mark.ask { background: #ff2e88; }
 .c-mark.err { background: #ff3b3b; }
-.cap { font: 14px "VT323", monospace; letter-spacing: 0.3px; }
-.cap.on { font-size: 13px; }
+.cap, .cap.on { font-family: "Press Start 2P", monospace; font-size: 8px; letter-spacing: 0; }
 body[data-back="off"] .btn.back { opacity: 0.35; }
 .hit[disabled] { pointer-events: none; }
 .sohint { display: none; position: absolute; left: 12px; bottom: 5px; font: 16px/16px "VT323", monospace; color: #a9b1c2; }

@@ -111,9 +111,7 @@ let snap = {
 
 const clients = new Set();
 
-function publish(next) {
-  snap = next;
-  const frame = `data: ${JSON.stringify(snap)}\n\n`;
+function writeClients(frame) {
   for (const res of clients) {
     try {
       res.write(frame);
@@ -121,6 +119,15 @@ function publish(next) {
       clients.delete(res);
     }
   }
+}
+
+function publish(next) {
+  snap = next;
+  writeClients(`event: feed\ndata: ${JSON.stringify(snap)}\n\n`);
+}
+
+function publishConfig() {
+  writeClients(`event: config\ndata: ${JSON.stringify({ servers })}\n\n`);
 }
 
 let holdConnecting = false;
@@ -203,6 +210,7 @@ function bump() {
 }
 
 let recent = true;
+let polls = 0;
 
 function eventsPath() {
   return recent ? "/events?delta=true" : "/events?delta=true&active=true";
@@ -248,6 +256,7 @@ async function stream(server, signal, onSummary) {
 }
 
 async function follow(url, gen) {
+  polls += 1;
   let backoff = 1000;
   let summary = links.get(url)?.summary ?? null;
   let downSince = links.get(url)?.down_since_ms ?? null;
@@ -379,6 +388,7 @@ createServer((req, res) => {
       error: snap.error,
       quit,
       retries,
+      polls,
       window: { ...windowSnapshot(), drags, fits },
       settings: settingsSnapshot(),
       notes,
@@ -409,6 +419,19 @@ createServer((req, res) => {
         return;
       }
       if (cmd === "get_config") return send(res, 200, { result: { servers } });
+      if (cmd === "test_server") {
+        const raw = typeof args.url === "string" ? args.url : "";
+        let url;
+        try {
+          url = normalizeServers([raw])[0];
+        } catch (error) {
+          return send(res, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+        fetch(`${url}/health`, { signal: AbortSignal.timeout(5000) })
+          .then((probed) => send(res, 200, { result: probed.ok ? "Connected" : `HTTP ${probed.status}` }))
+          .catch(() => send(res, 200, { result: "Can't reach your server" }));
+        return;
+      }
       if (cmd === "clear_servers") {
         servers = [];
         writeFileSync(values.config, `${JSON.stringify({ servers }, null, 2)}\n`);
@@ -504,7 +527,8 @@ createServer((req, res) => {
           const next = normalizeServers(Array.isArray(args.servers) ? args.servers : []);
           const changed = next.join("\n") !== servers.join("\n");
           servers = next;
-          writeFileSync(values.config, `${JSON.stringify({ servers }, null, 2)}\n`);
+          writeFileSync(values.config, `${JSON.stringify({ version: 2, servers }, null, 2)}\n`);
+          publishConfig();
           if (changed) bump();
           return send(res, 200, { result: { servers } });
         } catch (error) {

@@ -125,6 +125,22 @@ impl LinkState {
 
 pub type Shared = Arc<Mutex<FeedSnapshot>>;
 
+/// One request, five seconds. A miss is a sentence with no address in it.
+pub async fn probe(url: &str) -> String {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return "Can't reach your server".into(),
+    };
+    match client.get(format!("{url}/health")).send().await {
+        Ok(resp) if resp.status().is_success() => "Connected".into(),
+        Ok(resp) => format!("HTTP {}", resp.status()),
+        Err(_) => "Can't reach your server".into(),
+    }
+}
+
 pub fn initial(server: &str) -> FeedSnapshot {
     snapshot_from(&[LinkState::connecting(server)])
 }

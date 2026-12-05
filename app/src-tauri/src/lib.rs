@@ -45,12 +45,26 @@ fn set_servers(
     servers: Vec<String>,
 ) -> Result<Config, String> {
     let config = Config {
+        version: config::VERSION,
         servers: config::normalize(servers)?,
     };
     config::save(&app, &config)?;
     *state.config.lock().unwrap() = config.clone();
     state.servers.send_replace(config.servers.clone());
+    let _ = app.emit("config", &config);
     Ok(config)
+}
+
+/// One try of the pasted URL. Returns within 5s: `Connected`, `HTTP <status>`, or a plain miss.
+/// The address itself stays out of the sentence.
+#[tauri::command]
+async fn test_server(url: String) -> Result<String, String> {
+    let servers = config::normalize(vec![url])?;
+    let url = servers
+        .into_iter()
+        .next()
+        .ok_or("add at least one server URL")?;
+    Ok(feed::probe(&url).await)
 }
 
 #[tauri::command]
@@ -144,9 +158,9 @@ fn set_scale(app: AppHandle, state: State<AppState>, scale: f64) -> Result<Windo
         let mut chrome = state.chrome.lock().unwrap();
         if chrome.placement != Placement::Collapsed {
             if chrome.screen {
-                chrome.screen_scale = window::clamp_scale(scale, true);
+                chrome.screen_scale = window::Scale::or(scale, 1.75);
             } else {
-                chrome.scale = window::clamp_scale(scale, false);
+                chrome.scale = window::Scale::new(scale);
             }
             window::save(&app, &chrome)?;
         }
@@ -289,6 +303,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             set_servers,
+            test_server,
             feed_snapshot,
             retry_now,
             set_recent,

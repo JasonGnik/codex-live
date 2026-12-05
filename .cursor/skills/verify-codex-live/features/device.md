@@ -4,7 +4,8 @@ The popup is the Grokagatchi shell. One table in `app/src/machine.ts` decides th
 
 ## Sub-features
 
-- `device-buttons` prints ◂ BACK, HOME, and NEXT ▸ on the caps, moves the grid with the arrow keys, opens with Enter, and returns to Main with Home. Back is disabled on Main.
+- `device-buttons` prints BACK, HOME, and NEXT on the caps, moves the grid with the arrow keys, opens with Enter, and returns to Main with Home. Back is disabled on Main.
+- `device-labels` keeps BACK, HOME, and NEXT on the buttons in Press Start 2P at 8px or larger, inside the cap and inside the egg at 100% and at 200%.
 - `device-nap` keeps finished bots off Main, keeps an error bot on Main, and lists the sleepers without that error.
 - `device-activity` shows the plain-English phrase and hides the raw command on the row.
 - `device-steps` shows the current plan step as a count and a label.
@@ -44,7 +45,7 @@ Preconditions:
 - `node .cursor/skills/verify-codex-live/verify.mjs launch --server mock --sample demo`
 - `node .cursor/skills/verify-codex-live/verify.mjs doctor` reports bridge status `live`.
 
-- **Buttons.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive device`. The caps read ◂ BACK, HOME, and NEXT ▸. ArrowRight changes the selected name. Enter opens the drill. Next page shows SLEEPING. Home returns to the rows. Back is disabled on Main.
+- **Buttons.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive device`. The caps read BACK, HOME, and NEXT. ArrowRight changes the selected name. Enter opens the drill. Next page shows SLEEPING. Home returns to the rows. Back is disabled on Main. The words sit on the caps in Press Start 2P, at least 8px, and stay inside the egg at 100% and at 200%.
 - **Nap.** Main does not contain MUSIC MAKERS or SMB OUTREACH. The nap strip shows an Error alert. One press of C shows both names. Two more presses return to Main.
 - **Activity.** The Dyson row's phrase includes "Running tests" and does not include the cargo command.
 - **Steps.** The same row reads "Step 3 of 5: Run the tests".

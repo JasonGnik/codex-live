@@ -162,6 +162,7 @@ pub fn apply_native_resize(window: &WebviewWindow, chrome: &WindowChrome) -> Res
 
 /// Make the window resizable, then the webview starts the south-east drag.
 /// A browser build never reaches this: the bridge has no such command, and the grip falls back to CSS.
+#[cfg(test)]
 pub fn prepare_resize<R: Runtime>(
     window: &WebviewWindow<R>,
     chrome: &WindowChrome,

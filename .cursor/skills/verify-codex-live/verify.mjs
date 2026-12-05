@@ -1155,6 +1155,58 @@ async function checkSave(ctx) {
   return `saved ${url} and https://box.example, then restored ${url}`;
 }
 
+async function checkUpgrade(ctx) {
+  const rust = cargoLib("previous_build_keeps_its_server");
+  return `${rust}; an old window.json keeps the previous address and a fresh dir stays empty`;
+}
+
+async function checkConnect(ctx) {
+  const url = ctx.instance.serverUrl;
+  const before = (await getJson(`${ctx.instance.bridgeUrl}/health`)).body.polls ?? 0;
+  const browser = ctx.page.context().browser();
+  if (!browser) throw new Error("no browser");
+  const context = await browser.newContext({ viewport: { width: 480, height: 720 } });
+  const advanced = await context.newPage();
+  try {
+    const cleared = await fetch(`${ctx.instance.bridgeUrl}/invoke/clear_servers`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    if (!cleared.ok) throw new Error(`clear ${cleared.status}`);
+    await ctx.page.reload({ waitUntil: "domcontentloaded" });
+    await ctx.page.locator("[data-k=setup]", { hasText: "Paste the server address your bot gave you" }).waitFor({ timeout: 15000 });
+    await advanced.goto(`${ctx.instance.popupUrl}?panel=advanced`, { waitUntil: "domcontentloaded" });
+    await advanced.locator("#servers").waitFor({ timeout: 15000 });
+    await advanced.locator("#servers").fill(url);
+    await advanced.locator("[data-adv=test]").click();
+    await advanced.locator("[data-k=test]", { hasText: "Connected" }).waitFor({ timeout: 5000 });
+    const status = (await advanced.locator("#advanced .ok").innerText()).trim();
+    if (status === "Connecting" || /https?:/i.test(status)) throw new Error(status);
+    await advanced.locator('button[data-act="save"]').click();
+    await ctx.page.locator("[data-k=setup]").waitFor({ state: "detached", timeout: 5000 });
+    await ctx.page.locator(".v-t", { hasText: "WORKING" }).waitFor({ timeout: 8000 });
+    await advanced.locator("#advanced .ok", { hasText: "Connected" }).waitFor({ timeout: 5000 });
+    let after = before;
+    await waitFor("poller", async () => {
+      after = (await getJson(`${ctx.instance.bridgeUrl}/health`)).body.polls ?? 0;
+      return after > before;
+    }, 5000);
+    const lcd = await ctx.page.locator(".lcd").innerText();
+    if (/tail380a71|codex-live-box|ts\.net|https?:/i.test(lcd)) throw new Error(lcd);
+    return `polls ${before} -> ${after}; Setup left for Main`;
+  } catch (error) {
+    await fetch(`${ctx.instance.bridgeUrl}/invoke/set_servers`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ servers: [url] }),
+    }).catch(() => {});
+    throw error;
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
 async function checkSetup(ctx) {
   const rust = cargoLib("fresh_config_has_no_host");
   const url = ctx.instance.serverUrl;
@@ -1576,9 +1628,12 @@ async function savedSettings(instance) {
 async function checkDeviceButtons(ctx) {
   await closeAdvanced(ctx.page);
   const caps = await ctx.page.locator("#shell text.cap").evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? "").trim()));
-  if (caps.join("|") !== "◂ BACK|HOME|NEXT ▸") throw new Error(`caps ${caps.join("|")}`);
-  const size = await ctx.page.locator("#shell text.cap").first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
-  if (size < 12) throw new Error(`cap type ${size}`);
+  if (caps.join("|") !== "BACK|HOME|NEXT") throw new Error(`caps ${caps.join("|")}`);
+  const face = await ctx.page.locator("#shell text.cap").first().evaluate((el) => ({
+    size: parseFloat(getComputedStyle(el).fontSize),
+    family: getComputedStyle(el).fontFamily,
+  }));
+  if (face.size < 8 || !face.family.toLowerCase().includes("press start")) throw new Error(`cap type ${face.size} ${face.family}`);
   if (!(await ctx.page.locator(".hit[data-act=back]").isDisabled())) throw new Error("BACK is enabled on Main");
   const first = await ctx.page.locator(".vtl.sel").getAttribute("data-bot");
   const line = (await ctx.page.locator(".hint").innerText()).replace(/\s+/g, " ").trim();
@@ -1864,6 +1919,67 @@ async function checkSubStatus(ctx) {
   return `${subs.length} sub-agents with their own status`;
 }
 
+async function labelFit(page) {
+  return page.locator("#shell text.cap").evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const box = node.getBBox();
+      const circles = [...node.parentElement.querySelectorAll("circle")];
+      const cap = circles[circles.length - 1];
+      const cx = Number(cap.getAttribute("cx"));
+      const cy = Number(cap.getAttribute("cy"));
+      const r = Number(cap.getAttribute("r"));
+      const style = getComputedStyle(node);
+      const corners = [
+        [box.x, box.y],
+        [box.x + box.width, box.y],
+        [box.x, box.y + box.height],
+        [box.x + box.width, box.y + box.height],
+      ];
+      const path = document.querySelector(".egg path.body");
+      return {
+        text: (node.textContent ?? "").trim(),
+        size: parseFloat(style.fontSize),
+        family: style.fontFamily,
+        insideCircle: corners.every(([x, y]) => (x - cx) ** 2 + (y - cy) ** 2 <= (r + 0.5) ** 2),
+        insideEgg: path ? corners.every(([x, y]) => path.isPointInFill(new DOMPoint(x, y))) : false,
+        width: Math.round(box.width),
+      };
+    }),
+  );
+}
+
+async function checkDeviceLabels(ctx) {
+  try {
+    await ctx.page.setViewportSize({ width: 900, height: 1100 });
+    await closeAdvanced(ctx.page);
+    await ctx.page.evaluate(() => document.fonts.ready);
+    const at100 = await labelFit(ctx.page);
+    if (at100.map((row) => row.text).join("|") !== "BACK|HOME|NEXT") throw new Error(JSON.stringify(at100));
+    for (const row of at100) {
+      if (row.size < 8 || !row.family.toLowerCase().includes("press start")) throw new Error(JSON.stringify(row));
+      if (!row.insideCircle || !row.insideEgg) throw new Error(`clipped ${JSON.stringify(row)}`);
+    }
+    await ctx.page.locator("#device").screenshot({ path: "/opt/cursor/artifacts/egg-100.png" });
+    await postInvoke(ctx.instance, "set_scale", { scale: 2 });
+    await ctx.page.reload({ waitUntil: "domcontentloaded" });
+    await ctx.page.locator("#shell text.cap").first().waitFor({ timeout: 15000 });
+    await ctx.page.setViewportSize({ width: 1000, height: 1200 });
+    const at200 = await labelFit(ctx.page);
+    for (const row of at200) {
+      if (!row.insideCircle || !row.insideEgg) throw new Error(`clipped at 200% ${JSON.stringify(row)}`);
+    }
+    const win = await windowHealth(ctx.instance);
+    if (win.scale !== 2 || win.width !== 800) throw new Error(JSON.stringify(win));
+    await ctx.page.locator("#device").screenshot({ path: "/opt/cursor/artifacts/egg-200.png" });
+    return "BACK HOME NEXT sit on the caps at 100% and 200%";
+  } finally {
+    await postInvoke(ctx.instance, "set_scale", { scale: 1 }).catch(() => {});
+    await ctx.page.setViewportSize({ width: 480, height: 900 }).catch(() => {});
+    await ctx.page.reload({ waitUntil: "domcontentloaded" }).catch(() => {});
+    await ctx.page.locator("#app .v-hd").waitFor({ timeout: 15000 }).catch(() => {});
+  }
+}
+
 async function checkWidgetResize(ctx) {
   try {
     const grip = ctx.page.locator(".grip.se");
@@ -1910,6 +2026,96 @@ async function checkWidgetResize(ctx) {
     await ctx.page.mouse.up();
     await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400 && !win.screen);
     return `scale ${kept.scale} keeps ${kept.width}×${kept.height}; drag stops at ${capped.scale} and at 1`;
+  } finally {
+    await resetWindow(ctx);
+  }
+}
+
+async function dragGrip(page, dx, dy) {
+  const box = await page.locator(".grip.se").boundingBox();
+  if (!box) throw new Error("resize grip has no box");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y + dy);
+  await page.mouse.up();
+}
+
+async function checkWidgetShrink(ctx) {
+  const rust = cargoLib("scale_shrinks_from_150");
+  try {
+    await postInvoke(ctx.instance, "set_scale", { scale: 1.5 });
+    await ctx.page.reload({ waitUntil: "domcontentloaded" });
+    await ctx.page.locator(".grip.se").waitFor({ timeout: 15000 });
+    await ctx.page.setViewportSize({ width: 1200, height: 1400 });
+    await dragGrip(ctx.page, -80, -80);
+    const smaller = await waitWindow(ctx.instance, (win) => win.scale < 1.5 && win.scale >= 1 && !win.screen);
+    await dragGrip(ctx.page, -800, -800);
+    await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400 && !win.screen);
+    const lcd = await ctx.page.locator(".lcd").boundingBox();
+    await ctx.page.mouse.dblclick(lcd.x + 8, lcd.y + 6);
+    await ctx.page.waitForFunction(() => document.body.dataset.surface === "screen");
+    await postInvoke(ctx.instance, "set_scale", { scale: 1.5 });
+    await ctx.page.reload({ waitUntil: "domcontentloaded" });
+    await ctx.page.locator(".grip.se").waitFor({ timeout: 15000 });
+    await dragGrip(ctx.page, -80, -40);
+    const screen = await waitWindow(ctx.instance, (win) => win.screen && win.screen_scale < 1.5 && win.screen_scale >= 1);
+    await dragGrip(ctx.page, -900, -400);
+    await waitWindow(ctx.instance, (win) => win.screen && win.screen_scale === 1);
+    return `${rust}; egg ${smaller.scale} then 1, screen ${screen.screen_scale} then 1`;
+  } finally {
+    await resetWindow(ctx);
+  }
+}
+
+async function checkWidgetGrip(ctx) {
+  try {
+    await ctx.page.locator(".grip.se").waitFor({ timeout: 15000 });
+    const hit = await ctx.page.locator(".grip.se").evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const path = document.querySelector(".egg path.body");
+      const ctm = path.getScreenCTM().inverse();
+      const inside = (x, y) => path.isPointInFill(new DOMPoint(x, y).matrixTransform(ctm));
+      const pad = 1;
+      return {
+        width: box.width,
+        height: box.height,
+        cursor: getComputedStyle(el).cursor,
+        corners: [
+          inside(box.left + pad, box.top + pad),
+          inside(box.right - pad, box.top + pad),
+          inside(box.left + pad, box.bottom - pad),
+          inside(box.right - pad, box.bottom - pad),
+        ],
+      };
+    });
+    if (hit.width < 24 || hit.height < 24) throw new Error(`hit ${Math.round(hit.width)}×${Math.round(hit.height)}`);
+    if (hit.width > 36 || hit.height > 36) throw new Error(`grip is a large square ${Math.round(hit.width)}×${Math.round(hit.height)}`);
+    if (!hit.cursor.includes("resize")) throw new Error(`cursor ${hit.cursor}`);
+    if (hit.corners.some((ok) => !ok)) throw new Error(`grip leaves the egg ${JSON.stringify(hit.corners)}`);
+    const rest = await ctx.page.locator(".grip.se").evaluate((el) => getComputedStyle(el).opacity);
+    await ctx.page.locator(".grip.se").hover();
+    const hovered = await ctx.page.locator(".grip.se").evaluate((el) => ({
+      opacity: getComputedStyle(el).opacity,
+      background: getComputedStyle(el).backgroundColor,
+    }));
+    if (Number(hovered.opacity) < Number(rest)) throw new Error(`hover faded ${rest} -> ${hovered.opacity}`);
+    if (hovered.background === "rgba(0, 0, 0, 0)") throw new Error("hover does not show the grip");
+    const lcd = await ctx.page.locator(".lcd").boundingBox();
+    await ctx.page.mouse.dblclick(lcd.x + 8, lcd.y + 6);
+    await ctx.page.waitForFunction(() => document.body.dataset.surface === "screen");
+    const screen = await ctx.page.evaluate(() => {
+      const grip = document.querySelector(".grip.se").getBoundingClientRect();
+      const shell = document.querySelector("#shell").getBoundingClientRect();
+      return {
+        inside: grip.left >= shell.left && grip.top >= shell.top && grip.right <= shell.right - 8 && grip.bottom <= shell.bottom - 8,
+        cursor: getComputedStyle(document.querySelector(".grip.se")).cursor,
+      };
+    });
+    if (!screen.inside) throw new Error("screen grip sits in the transparent corner");
+    if (!screen.cursor.includes("resize")) throw new Error(`screen cursor ${screen.cursor}`);
+    return `grip ${Math.round(hit.width)}×${Math.round(hit.height)} inside the egg`;
   } finally {
     await resetWindow(ctx);
   }
@@ -2363,7 +2569,7 @@ async function checkDeviceLog(ctx) {
       if ((await hintText(page)) !== "Enter or click: open Kardashev Clock log") throw new Error(await hintText(page));
       await assertHintFits(page);
       await page.locator(".hr", { hasText: "scout" }).hover();
-      if ((await hintText(page)) !== "Enter or click: open scout log") throw new Error(await hintText(page));
+      await page.locator(".hint", { hasText: "Enter or click: open scout log" }).waitFor({ timeout: 3000 });
       const row = await page.locator(".hr.sel").getAttribute("data-row");
       await page.keyboard.press("ArrowDown");
       if ((await page.locator(".hr.sel").getAttribute("data-row")) !== row) throw new Error("ArrowDown wrapped the helpers");
@@ -2583,6 +2789,8 @@ const CHECKS = [
   { feature: "settings", id: "settings-quit", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkQuit },
   { feature: "settings", id: "settings-save", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkSave },
   { feature: "settings", id: "settings-setup", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkSetup },
+  { feature: "settings", id: "settings-upgrade", when: "--server mock --sample demo", applies: demo, browser: null, run: checkUpgrade },
+  { feature: "settings", id: "settings-connect", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkConnect },
   { feature: "motion", id: "motion-reduced", when: "--server mock --sample demo", applies: demo, browser: "reduced", run: checkReduced },
   { feature: "motion", id: "motion-restored", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkRestored },
   { feature: "providers", id: "providers-mixed", when: "--server binary --sample mixed", applies: mixed, browser: "page", run: checkProviders },
@@ -2594,6 +2802,8 @@ const CHECKS = [
   { feature: "widget", id: "widget-open", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetOpen },
   { feature: "widget", id: "widget-shape", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetShape },
   { feature: "widget", id: "widget-resize", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetResize },
+  { feature: "widget", id: "widget-shrink", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetShrink },
+  { feature: "widget", id: "widget-grip", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetGrip },
   { feature: "widget", id: "widget-screen", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetScreen },
   { feature: "widget", id: "widget-drag", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetDrag },
   { feature: "widget", id: "widget-charm", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetCharm },
@@ -2601,6 +2811,7 @@ const CHECKS = [
   { feature: "widget", id: "widget-position", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetPosition },
   { feature: "widget", id: "widget-spaces", when: "--server mock --sample demo", applies: demo, browser: null, run: checkWidgetSpaces },
   { feature: "device", id: "device-buttons", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceButtons },
+  { feature: "device", id: "device-labels", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceLabels },
   { feature: "device", id: "device-nap", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceNap },
   { feature: "device", id: "device-activity", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceActivity },
   { feature: "device", id: "device-steps", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceSteps },
