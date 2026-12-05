@@ -392,6 +392,9 @@ pub fn activity_log(entries: Vec<LogEntry>) -> Vec<LogEntry> {
             continue;
         };
         let text = clip_chars(&text, ACTIVITY_TEXT);
+        if is_filler(&text) {
+            continue;
+        }
         if out
             .last()
             .is_some_and(|prev: &LogEntry| prev.kind == kind && prev.text == text)
@@ -499,6 +502,62 @@ fn clip(s: &str) -> String {
 
 fn clip_chars(s: &str, max: usize) -> String {
     s.trim().chars().take(max).collect()
+}
+
+/// Filler is a long run of one character, or text that contains no real word.
+/// An empty line is kept: start and finish use it.
+fn is_filler(text: &str) -> bool {
+    let text = text.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let mut run = 1usize;
+    let mut prev = '\0';
+    let mut started = false;
+    for ch in text.chars() {
+        if started && ch == prev && !ch.is_whitespace() {
+            run += 1;
+            if run >= 8 {
+                return true;
+            }
+        } else {
+            prev = ch;
+            run = 1;
+            started = true;
+        }
+    }
+    !has_word(text)
+}
+
+fn has_word(text: &str) -> bool {
+    let mut word = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_alphabetic() {
+            word.push(ch.to_ascii_lowercase());
+            continue;
+        }
+        if word_is_real(&word) {
+            return true;
+        }
+        word.clear();
+    }
+    word_is_real(&word)
+}
+
+fn word_is_real(word: &str) -> bool {
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let mut count = 1usize;
+    let mut distinct = false;
+    for ch in chars {
+        count += 1;
+        if ch != first {
+            distinct = true;
+        }
+    }
+    count >= 2 && distinct
 }
 
 #[cfg(test)]
@@ -659,7 +718,7 @@ mod tests {
             LogEntry {
                 ts: "t9".into(),
                 kind: LogKind::Tool,
-                text: format!("shell: {}", "x".repeat(200)),
+                text: format!("write: {}", "weekly-notes-".repeat(8)),
             },
         ];
         let log = activity_log(entries);
@@ -682,6 +741,62 @@ mod tests {
         assert_eq!(log[2].text, "a helper");
         assert_eq!(log[3].kind, LogKind::Error);
         assert_eq!(log[4].kind, LogKind::Ask);
-        assert!(log.last().unwrap().text.chars().count() <= 80);
+        let last = log.last().unwrap();
+        assert_eq!(last.kind, LogKind::Write);
+        assert_eq!(last.text.chars().count(), 80);
+        assert!(last.text.starts_with("weekly-notes-"));
+    }
+
+    #[test]
+    fn activity_log_drops_filler_text() {
+        let entries = vec![
+            LogEntry {
+                ts: "t0".into(),
+                kind: LogKind::Write,
+                text: "w".repeat(40),
+            },
+            LogEntry {
+                ts: "t1".into(),
+                kind: LogKind::Write,
+                text: "wwwwwwwwwwwwwww".into(),
+            },
+            LogEntry {
+                ts: "t2".into(),
+                kind: LogKind::Run,
+                text: "xxxx".into(),
+            },
+            LogEntry {
+                ts: "t3".into(),
+                kind: LogKind::Edit,
+                text: "feed.rs".into(),
+            },
+            LogEntry {
+                ts: "t4".into(),
+                kind: LogKind::Start,
+                text: String::new(),
+            },
+            LogEntry {
+                ts: "t5".into(),
+                kind: LogKind::Error,
+                text: "Build failed on CI".into(),
+            },
+            LogEntry {
+                ts: "t6".into(),
+                kind: LogKind::Run,
+                text: "ok".into(),
+            },
+        ];
+        let log = activity_log(entries);
+        let dumped = serde_json::to_string(&log).unwrap();
+        assert!(!dumped.contains("www"), "{dumped}");
+        assert!(!dumped.contains("xxxx"), "{dumped}");
+        assert!(log.iter().any(|entry| entry.text == "feed.rs"));
+        assert!(log
+            .iter()
+            .any(|entry| entry.kind == LogKind::Start && entry.text.is_empty()));
+        assert!(log.iter().any(|entry| entry.text == "Build failed on CI"));
+        assert!(log
+            .iter()
+            .any(|entry| entry.kind == LogKind::Run && entry.text == "ok"));
     }
 }

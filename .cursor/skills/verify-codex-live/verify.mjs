@@ -1418,6 +1418,18 @@ async function checkWidgetCharm(ctx) {
   });
   if (badges.length < 2) throw new Error(`charm badges ${JSON.stringify(badges)}`);
   if (badges.some((item) => !item.ok)) throw new Error(`badge outside the charm ${JSON.stringify(badges)}`);
+  const pellets = await charm.evaluate((root) => {
+    const mark = root.querySelector(".c-mark");
+    const pel = root.querySelector(".c-pel");
+    const count = root.querySelector(".c-n");
+    if (!mark || !pel || !count) return { ok: false, reason: "missing" };
+    const a = mark.getBoundingClientRect();
+    const b = pel.getBoundingClientRect();
+    const c = count.getBoundingClientRect();
+    const overlap = a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+    return { ok: !overlap && a.right <= b.left + 0.5 && c.left + 1 >= b.right - 8, markRight: Math.round(a.right), pelLeft: Math.round(b.left), countLeft: Math.round(c.left) };
+  });
+  if (!pellets.ok) throw new Error(`charm mark covers the pellets ${JSON.stringify(pellets)}`);
   const title = (await charm.getAttribute("title")) ?? "";
   if (!title.includes("working") || !title.includes("needs you") || !title.includes("% left")) throw new Error(title);
   await ctx.page.locator("#charm .spr").waitFor({ timeout: 15000 });
@@ -2249,8 +2261,10 @@ async function checkDeviceLog(ctx) {
     await page.locator(".pg[data-log='1']").click();
     await page.waitForFunction(() => (document.querySelector(".v-pg")?.textContent ?? "").includes("2/2"));
     const older = await page.locator(".lcd").innerText();
-    const clipped = "w".repeat(80);
-    if (!older.includes(`Wrote ${clipped}`) || older.includes("w".repeat(81))) throw new Error("log text was not capped at 80 characters");
+    const longNote = "the weekly summary of filtered posts for the review packet plus the follow-up notes for the team";
+    const clipped = `Wrote ${longNote.slice(0, 80)}`;
+    if (!older.includes(clipped) || older.includes(longNote)) throw new Error("log text was not capped at 80 characters");
+    if (/w{8,}/.test(older)) throw new Error("filler line was shown");
     if (hint(await footerLabels(page), "A") !== "Next page (1/2)") throw new Error(hint(await footerLabels(page), "A"));
     await page.keyboard.press("a");
     if (!(await page.locator(".v-pg").innerText()).includes("1/2")) throw new Error("A did not wrap the log");
@@ -2283,7 +2297,98 @@ async function checkDeviceLog(ctx) {
   if (!owl.includes("Starting up…") || hint(await footerLabels(page), "A")) throw new Error(owl);
   await page.keyboard.press("c");
   await page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
+
+  await reachMain(page);
+  await page.locator("[data-bot='SMB Outreach']").click();
+  await page.locator(".bp-h").click();
+  await page.locator(".v-t", { hasText: "LOG" }).waitFor({ timeout: 15000 });
+  const sub = (await page.locator(".lg-sub").innerText()).replace(/\s+/g, " ").trim();
+  if (/^[!?]\s/.test(sub) || !sub.includes("Step 4 of 4 · Error")) throw new Error(`error header ${sub}`);
+  if ((await page.locator(".lg-row.err .lg-ic svg").count()) < 1) throw new Error("error row has no pixel badge");
+  if ((await page.locator(".lg-row.ask .lg-ic svg").count()) < 1) throw new Error("needs-you row has no pixel badge");
+  const slot = (await page.locator(".lg-row.err .lg-slot").first().innerText()).trim();
+  if (slot === "!" || slot === "?") throw new Error(`ascii mark in the icon slot: ${slot}`);
+
+  try {
+    for (const attention of ["needs_you", "error"]) {
+      await reachMain(page);
+      const res = await fetch(`${ctx.instance.serverUrl}/cast`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ layout: "stress", attention }),
+      });
+      if (!res.ok) throw new Error(`stress cast ${res.status}`);
+      await page.locator("[data-bot='Kardashev Clock']").click();
+      await page.locator(".bp").waitFor({ timeout: 15000 });
+      await page.locator(".hr", { hasText: "scout" }).click();
+      const stressed = await footerLabels(page);
+      if (hint(stressed, "A") !== "Next: Kardashev Clock" || hint(stressed, "C") !== "Sleeping") {
+        throw new Error(`${attention} footer ${JSON.stringify(stressed)}`);
+      }
+      await assertBackClear(page);
+      await assertHintFits(page, "C", "Sleeping");
+      await assertHintFits(page, "A", "Next: Kardashev Clock");
+      const badge = attention === "error" ? ".alert.err" : ".alert.ask";
+      if (!(await page.locator(`.bp-h ${badge}`).count())) throw new Error(`${attention} badge missing`);
+    }
+  } finally {
+    await fetch(`${ctx.instance.serverUrl}/cast`, { method: "DELETE" }).catch(() => {});
+  }
+  await reachMain(page);
   return "log pages, caps lines, and names the bot it returns to";
+}
+
+async function assertBackClear(page) {
+  const hit = await page.evaluate(() => {
+    const backEl = document.querySelector(".bp-back");
+    if (!backEl) return ["missing back"];
+    const back = backEl.getBoundingClientRect();
+    if (back.width < 40 || back.height < 14) return [`back box ${Math.round(back.width)}x${Math.round(back.height)}`];
+    const text = (backEl.textContent ?? "").replace(/\s+/g, " ").trim();
+    if (text !== "◂ Main") return [`back text ${text}`];
+    const bad = [];
+    for (const el of document.querySelectorAll("#app *")) {
+      if (el === backEl || backEl.contains(el) || el.contains(backEl)) continue;
+      if (el.classList.contains("scan")) continue;
+      const box = el.getBoundingClientRect();
+      if (box.width < 1 || box.height < 1) continue;
+      const overlap = box.left < back.right - 0.5 && box.right > back.left + 0.5 && box.top < back.bottom - 0.5 && box.bottom > back.top + 0.5;
+      if (overlap) bad.push(String(el.className || el.tagName).slice(0, 80));
+    }
+    return bad;
+  });
+  if (hit.length) throw new Error(`back control overlapped: ${hit.join(", ")}`);
+}
+
+async function assertHintFits(page, key, label) {
+  const problem = await page.evaluate(({ key, label }) => {
+    const button = [...document.querySelectorAll(".v-k")].find((el) => (el.querySelector(".kc")?.textContent ?? "").trim() === key);
+    if (!button) return `missing ${key}`;
+    const kn = button.querySelector(".kn");
+    const text = (kn?.textContent ?? "").replace(/\s+/g, " ").trim();
+    if (text !== label) return `${key} text ${text}`;
+    const lcd = document.querySelector(".lcd")?.getBoundingClientRect();
+    const box = button.getBoundingClientRect();
+    if (!lcd) return "no lcd";
+    if (box.left < lcd.left - 0.5 || box.right > lcd.right + 0.5 || box.bottom > lcd.bottom + 0.5) {
+      return `${key} outside the LCD`;
+    }
+    const style = getComputedStyle(kn);
+    if (parseFloat(style.fontSize) < 16) return `${key} type ${style.fontSize}`;
+    if (key === "C" && kn.scrollWidth > kn.clientWidth + 1) return `C truncated ${kn.scrollWidth}>${kn.clientWidth}`;
+    if (key === "A") {
+      const prefix = button.querySelector(".kp");
+      if (!prefix || (prefix.textContent ?? "") !== "Next: ") return `A prefix ${prefix?.textContent ?? ""}`;
+      const pre = prefix.getBoundingClientRect();
+      if (pre.right > lcd.right + 0.5 || pre.width < 24) return "Next: was clipped";
+      const c = [...document.querySelectorAll(".v-k")].find((el) => (el.querySelector(".kc")?.textContent ?? "").trim() === "C");
+      const name = button.querySelector(".kname")?.getBoundingClientRect();
+      const cbox = c?.getBoundingClientRect();
+      if (name && cbox && name.right > cbox.left + 0.5) return "A name covers the C hint";
+    }
+    return "";
+  }, { key, label });
+  if (problem) throw new Error(problem);
 }
 
 async function checkDevicePause(ctx) {

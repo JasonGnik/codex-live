@@ -59,9 +59,9 @@ createServer((req, res) => {
     const chunks = [];
     req.on("data", (chunk) => chunks.push(chunk));
     req.on("end", () => {
-      const count = Number(JSON.parse(Buffer.concat(chunks).toString() || "{}").count);
+      const payload = JSON.parse(Buffer.concat(chunks).toString() || "{}");
       hold = true;
-      summary = castSummary(count);
+      summary = payload.layout === "stress" ? stressSummary(payload.attention === "error" ? "error" : "needs_you") : castSummary(Number(payload.count));
       push();
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, agents: summary.agents.length }));
@@ -179,8 +179,10 @@ function demo(step) {
       { label: "Ship it", status: "todo" },
     ],
   });
+  const longNote = "the weekly summary of filtered posts for the review packet plus the follow-up notes for the team";
   dyson.recent_log = feed([
-    [20, "write", "w".repeat(90)],
+    [21, "write", "w".repeat(90)],
+    [20, "write", longNote],
     [19, "reasoning", "thinking about box.local"],
     [18, "start", ""],
     [17, "read", "12 job posts"],
@@ -285,6 +287,71 @@ function demo(step) {
     bots: botsList, processes: [], agents,
     sources: [{ provider: "codex", ok: true, process_scan: true, error: null }],
   };
+}
+
+/**
+ * One awake bot with the longest built-in name, plus a helper.
+ * Needs-you or error, so the badge and a long `[A] Next:` hint share the screen.
+ */
+function stressSummary(attention) {
+  const base = demo(0);
+  const now = Date.now();
+  const clock = base.agents.find((agent) => agent.bot === "Kardashev Clock" && !agent.parent_id);
+  const error = attention === "error";
+  clock.state = error ? "error" : "working";
+  clock.status = clock.state;
+  clock.attention = error ? "error" : "needs_you";
+  clock.plain_activity = error ? "Error" : "Waiting for approval";
+  clock.liveness = "live";
+  clock.pid = 4242;
+  clock.started_at = new Date(now - 31 * 60e3).toISOString();
+  clock.last_activity_at = new Date(now - 1000).toISOString();
+  clock.last_activity_ms = now - 1000;
+  clock.ended_at = null;
+  clock.reason_plain = error ? "Login failed on the CRM" : "";
+  clock.steps = error
+    ? [
+        { label: "Open the CRM", status: "done" },
+        { label: "Sign in", status: "done" },
+        { label: "Load contacts", status: "done" },
+        { label: "Send the note", status: "current" },
+      ]
+    : [];
+  clock.recent_log = [
+    { ts: new Date(now - 8 * 60e3).toISOString(), kind: "run", text: "the import" },
+    { ts: new Date(now - 4 * 60e3).toISOString(), kind: "error", text: "Build failed on CI" },
+    { ts: new Date(now - 60e3).toISOString(), kind: "ask", text: "approve the push" },
+    { ts: new Date(now - 8000).toISOString(), kind: "error", text: "Login failed on the CRM" },
+  ];
+  const helper = structuredClone(clock);
+  helper.id = `${clock.id}-scout`;
+  helper.parent_id = clock.id;
+  helper.nickname = "scout";
+  helper.depth = 1;
+  helper.attention = "none";
+  helper.state = "working";
+  helper.status = "working";
+  helper.plain_activity = "Writing the draft";
+  helper.steps = [];
+  helper.children = [];
+  helper.reason_plain = "";
+  helper.started_at = new Date(now - 4 * 60e3).toISOString();
+  helper.recent_log = [
+    { ts: new Date(now - 3 * 60e3).toISOString(), kind: "read", text: "the brief" },
+    { ts: new Date(now - 60e3).toISOString(), kind: "write", text: "the reply" },
+  ];
+  clock.children = [helper.id];
+  base.agents.push(helper);
+  for (const agent of base.agents) {
+    if (agent.parent_id || agent.id === clock.id) continue;
+    agent.state = "idle";
+    agent.status = "idle";
+    agent.attention = "none";
+    agent.plain_activity = "";
+    agent.liveness = "inactive";
+    agent.pid = null;
+  }
+  return base;
 }
 
 /** A frozen cast for layout checks. `count` is how many bots stay awake. */

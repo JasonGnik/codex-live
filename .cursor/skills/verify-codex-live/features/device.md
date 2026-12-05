@@ -23,7 +23,7 @@ The popup is the Grokagatchi shell. One table in `app/src/machine.ts` decides th
 - `device-click` opens a bot from its tile, a sleeper from its cot, and a shell or character from Settings, and the arrow, Enter, and Tab keys do the same jobs as A, B, and C.
 - `device-layout` checks the 1, 2, 3, 4, 9, and 12 bot grids, the page control, the empty main, a hidden scrollbar, no hostname, no raw event, and that an error bot is not on Sleeping.
 - `device-keys` checks every A/B/C row: Main with 2–9, 1, 10+, and nobody; the bot page, where A moves the helper and B names that log; Sleeping; Friends locked; and Settings. Each shown hint is fired from the footer, the key, or the button. A hidden hint is absent, and that key and button do nothing.
-- `device-log` opens a log from the selected bot or helper. One page hides A. Two pages show Next page and wrap. A raw kind stays off the LCD, a line stops at 80 characters, and screen-only shows 15 lines with no pager. B names the parent bot. C opens Sleeping, and the dots stay on Main.
+- `device-log` opens a log from the selected bot or helper. One page hides A. Two pages show Next page and wrap. A raw kind stays off the LCD, filler text stays off, a line stops at 80 characters, and screen-only shows 15 lines with no pager. B names the parent bot. C opens Sleeping, and the dots stay on Main. The error header has no mark prefix, and the icon slot uses a pixel badge. On the bot page, nothing overlaps ◂ Main, and the C hint stays whole beside the longest bot name in the needs-you and error states.
 
 ## How to get to it (user POV)
 
@@ -56,7 +56,7 @@ Preconditions:
 - **Keys.** `device-keys` reads the footer on each A/B/C row and fires the shown hint from the footer, the keyboard, and the button. A hidden row has no hint, and A or B does not change the page.
 - **Cycle.** From Main, C shows SLEEPING, C shows the server box, and C returns to the rows. The LCD never shows a LOG heading.
 - **Clicks.** Clicking the second row opens its drill, and ◂ Main returns. ArrowRight, ArrowLeft, and Enter match A and B. Tab opens Sleeping, a cot opens that sleeper, and Tab opens Settings. A shell tile and a character row change the saved choice, and the character returns to where it started. Button A is not fully transparent.
-- **Log.** On Career Agent, B reads Open Career Agent log and the log hides A. The drafter row opens Open drafter log and B reads Back to Career Agent. C shows SLEEPING. Dyson's log shows 10 lines, Next page (2/2), then page 2, and A wraps to 1/2. The LCD has no raw kind, no hostname, and no 81st character of a capped line. Screen-only shows 15 lines and no pager. Music Makers reads Finished, and Night Owl reads Starting up….
+- **Log.** On Career Agent, B reads Open Career Agent log and the log hides A. The drafter row opens Open drafter log and B reads Back to Career Agent. C shows SLEEPING. Dyson's log shows 10 lines, Next page (2/2), then page 2, and A wraps to 1/2. The LCD has no raw kind, no hostname, no run of eight of the same character, and no 81st character of a capped line. Screen-only shows 15 lines and no pager. Music Makers reads Finished, and Night Owl reads Starting up…. SMB Outreach's header reads Step 4 of 4 · Error with no leading mark, and the error and needs-you rows use a pixel badge. A cast named Kardashev Clock, in needs-you and in error, with scout selected, keeps ◂ Main clear and keeps Sleeping fully inside the LCD beside Next: Kardashev Clock.
 - **Omit.** Night Owl's cot does not say asleep, Idle, Thinking, or show an invented phrase. A recent last activity reads idle now.
 - **Sprites.** `app/src/sprites.json` has the 13 keys in pool order. On this machine they match `design/sprites/sprites.json` and `design/tamagotchi/characters/sprites.json`.
 - **Still.** The Redwood RAG sprite element is still connected after 1500ms. A working sprite's body animation is `bobw`.
@@ -68,3 +68,4 @@ Preconditions:
 - An empty string from the feed is hidden. Do not substitute "asleep", "Idle", or an em dash.
 - The working bob, the worried tremble, and the alert bounce are idle loops. Every other animation waits for a data change. The charm pauses all of them, including the idle loops.
 - Shell ids are `lemon-pop`, `smoke`, and `bubble`. The Pearl label is the display name of `bubble`.
+- ◂ Main is its own row. The needs-you and error badges sit on the pet, inside the selection, and do not cover that row. The C hint does not shrink; only the name inside an A or B hint ellipsizes.

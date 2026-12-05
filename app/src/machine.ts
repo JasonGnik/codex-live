@@ -52,6 +52,8 @@ export interface Action {
   key: Key;
   input: Input;
   label: string;
+  /** The name inside `label`. The footer ellipsizes this part and leaves the rest whole. */
+  hintName?: string;
   apply: (device: Device, ctx: ActionContext) => Step;
 }
 
@@ -114,10 +116,12 @@ function logActions(device: Device, ctx: ActionContext): Action[] {
       }),
     });
   }
+  const backName = ctx.botName || "Main";
   out.push({
     key: "B",
     input: "open",
-    label: `Back to ${ctx.botName || "Main"}`,
+    label: `Back to ${backName}`,
+    hintName: backName,
     apply: (current) => ({
       device: { ...current, log: null, logPage: 0 },
       edit: null,
@@ -141,10 +145,12 @@ function botActions(device: Device, ctx: ActionContext): Action[] {
   const out: Action[] = [];
   if (rows.length > 1) {
     const next = rows[wrap(at + 1, rows.length)];
+    const nextName = ctx.rowName(next) || "bot";
     out.push({
       key: "A",
       input: "next",
-      label: `Next: ${ctx.rowName(next) || "bot"}`,
+      label: `Next: ${nextName}`,
+      hintName: nextName,
       apply: (current) => ({
         device: { ...current, row: wrap(current.row + 1, rows.length) },
         edit: null,
@@ -154,10 +160,12 @@ function botActions(device: Device, ctx: ActionContext): Action[] {
     });
   }
   if (selected) {
+    const openName = ctx.rowName(selected) || "bot";
     out.push({
       key: "B",
       input: "open",
-      label: `Open ${ctx.rowName(selected) || "bot"} log`,
+      label: `Open ${openName} log`,
+      hintName: openName,
       apply: (current) => ({
         device: { ...current, log: selected, logPage: 0 },
         edit: null,
@@ -208,10 +216,12 @@ function mainActions(device: Device, ctx: ActionContext): Action[] {
     });
   }
   if (count >= 1 && selected) {
+    const openName = name(ctx, selected);
     out.push({
       key: "B",
       input: "open",
-      label: `Open ${name(ctx, selected)}`,
+      label: `Open ${openName}`,
+      hintName: openName,
       apply: (current) => ({
         device: { ...current, page: "main", drill: selected, index: Math.max(0, ctx.ids.indexOf(selected)), row: 0, log: null, logPage: 0 },
         edit: null,
@@ -247,10 +257,12 @@ function sleepingActions(device: Device, ctx: ActionContext): Action[] {
     });
   }
   if (selected) {
+    const openName = name(ctx, selected);
     out.push({
       key: "B",
       input: "open",
-      label: `Open ${name(ctx, selected)}`,
+      label: `Open ${openName}`,
+      hintName: openName,
       apply: (current) => ({
         device: { ...current, drill: selected, index: Math.max(0, ctx.ids.indexOf(selected)), row: 0, log: null, logPage: 0 },
         edit: null,

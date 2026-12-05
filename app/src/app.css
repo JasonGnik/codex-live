@@ -158,8 +158,8 @@ body[data-surface="screen"] .sohint { display: block; }
 }
 .c-mark {
   position: absolute;
-  left: 36px;
-  top: 66px;
+  left: 1px;
+  top: 44px;
   width: 14px;
   height: 14px;
   border-radius: 7px;
@@ -466,10 +466,15 @@ textarea:focus { outline: 1px solid var(--soft); }
 #app.v.bot .v-ft, #app.v.vlog .v-ft, #app.v.sleeping .v-ft, #app.v.friends .v-ft, #app.v.settings .v-ft, #app.v.empty .v-ft {
   position: absolute; left: 5px; right: 5px; bottom: 4px; background: #07080c;
 }
-#app.v .v-fl { display: flex; align-items: center; height: 15px; gap: 12px; white-space: nowrap; }
-#app.v .v-k { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; background: transparent; color: var(--txt); }
+#app.v .v-fl { display: flex; align-items: center; height: 16px; gap: 8px; white-space: nowrap; min-width: 0; }
+#app.v .v-k { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1 1 auto; max-width: 100%; background: transparent; color: var(--txt); }
+#app.v .v-k.c { flex: 0 0 auto; max-width: none; }
 #app.v .kc { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; background: var(--kc, #ff2e88); color: #05040a; font: 8px/8px "Press Start 2P", monospace; flex: none; }
-#app.v .kn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; font-size: 16px; }
+#app.v .kn { display: flex; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 16px; line-height: 16px; }
+#app.v .kp { flex: none; white-space: pre; }
+#app.v .kname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+#app.v .v-k.c .kn,
+#app.v .v-k.c .kname { overflow: visible; flex: none; text-overflow: clip; }
 #app.v .v-dots { margin-left: auto; display: flex; gap: 3px; flex: none; }
 #app.v .v-dots i { width: 5px; height: 5px; background: #2c3240; }
 #app.v .v-dots i.on { background: #ffe14a; }
@@ -519,8 +524,21 @@ textarea:focus { outline: 1px solid var(--soft); }
   100% { transform: translate(6px, -10px); opacity: 0; }
 }
 #app.v .bp { padding-bottom: 40px; }
-#app.v .bp-back { display: block; height: 13px; padding: 0 2px; color: var(--soft); white-space: nowrap; font: 16px/13px "VT323", monospace; text-align: left; }
-#app.v .bp-h { display: flex; align-items: center; gap: 6px; min-height: 30px; width: 100%; text-align: left; }
+#app.v .bp-back {
+  display: block;
+  position: relative;
+  z-index: 3;
+  height: 16px;
+  margin: 0 0 1px;
+  padding: 0 2px;
+  background: #07080c;
+  color: var(--soft);
+  white-space: nowrap;
+  font: 16px/16px "VT323", monospace;
+  text-align: left;
+}
+#app.v .bp-h { display: flex; align-items: center; gap: 6px; min-height: 38px; width: 100%; padding: 8px 4px 2px; text-align: left; overflow: hidden; }
+#app.v .bp-h .t-pet .alert { top: 0; right: 0; }
 #app.v .bp-h.sel, #app.v .hr.sel { outline: 1px dashed #ffe14a; outline-offset: -1px; }
 #app.v .bp-nm { font: 8px/10px "Press Start 2P", monospace; color: var(--c); }
 #app.v .bp-st { display: flex; align-items: center; gap: 5px; margin-top: 3px; }
@@ -558,10 +576,14 @@ textarea:focus { outline: 1px solid var(--soft); }
 #app.v .lg-list { position: absolute; left: 4px; right: 4px; top: 64px; bottom: 42px; overflow: hidden; display: flex; flex-direction: column; }
 #app.v .lg-row { display: flex; align-items: center; gap: 4px; height: 16px; min-width: 0; }
 #app.v .lg-tm { width: 56px; flex: none; color: var(--soft); }
-#app.v .lg-slot { width: 12px; flex: none; text-align: center; }
+#app.v .lg-slot { width: 12px; height: 12px; flex: none; display: flex; align-items: center; justify-content: center; }
+#app.v .lg-ic { width: 12px; height: 12px; display: flex; align-items: center; justify-content: center; flex: none; }
+#app.v .lg-ic.err { background: #ff3b3b; }
+#app.v .lg-ic.ask { background: #ff2e88; }
+#app.v .lg-ic svg { display: block; }
 #app.v .lg-tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#app.v .lg-row.err .lg-tx, #app.v .lg-row.err .lg-slot { color: #ff6b6b; }
-#app.v .lg-row.ask .lg-tx, #app.v .lg-row.ask .lg-slot { color: #ff7ab4; }
+#app.v .lg-row.err .lg-tx { color: #ff6b6b; }
+#app.v .lg-row.ask .lg-tx { color: #ff7ab4; }
 #app.v .pg.dim { color: #3a4050; }
 #app.v.sleeping .cots {
   position: absolute; left: 3px; right: 3px; top: 24px;

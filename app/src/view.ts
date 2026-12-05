@@ -241,9 +241,24 @@ function dots(page: (typeof PAGE_ORDER)[number] | "bot"): string {
   return `<span class="v-dots" role="img" aria-label="Page ${PAGE_ORDER.indexOf(shown) + 1} of ${PAGE_ORDER.length}">${marks}</span>`;
 }
 
+function hintText(action: Action): string {
+  const name = action.hintName;
+  const at = name ? action.label.indexOf(name) : -1;
+  if (!name || at < 0) return `<span class="kn"><span class="kname">${esc(action.label)}</span></span>`;
+  const pre = action.label.slice(0, at);
+  const post = action.label.slice(at + name.length);
+  return (
+    `<span class="kn">` +
+    `${pre ? `<span class="kp">${esc(pre)}</span>` : ""}` +
+    `<span class="kname">${esc(name)}</span>` +
+    `${post ? `<span class="kp">${esc(post)}</span>` : ""}` +
+    `</span>`
+  );
+}
+
 function footer(list: Action[], page: (typeof PAGE_ORDER)[number] | "bot"): string {
   const button = (action: Action) =>
-    `<button type="button" class="v-k" data-act="${action.input}" data-tauri-drag-region="false"><span class="kc">${action.key}</span><span class="kn">${esc(action.label)}</span></button>`;
+    `<button type="button" class="v-k${action.key === "C" ? " c" : ""}" data-act="${action.input}" data-key="${action.key}" data-tauri-drag-region="false"><span class="kc">${action.key}</span>${hintText(action)}</button>`;
   const primary = list.filter((action) => action.key === "B");
   const rest = list.filter((action) => action.key !== "B");
   const top = primary.length ? primary : rest;
@@ -401,9 +416,29 @@ interface LogLine {
   ts: string;
 }
 
-/** A kind with no entry is dropped. The raw kind is never printed. */
+/** A long run of one character, or text with no real word, is filler. Empty text is not. */
+function isFiller(text: string): boolean {
+  const raw = text.trim();
+  if (!raw) return false;
+  let run = 1;
+  for (let i = 1; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === raw[i - 1] && ch !== " " && ch !== "\n") {
+      run += 1;
+      if (run >= 8) return true;
+    } else {
+      run = 1;
+    }
+  }
+  const words = raw.split(/[^A-Za-z]+/).filter((word) => word.length >= 2);
+  return !words.some((word) => new Set(word.toLowerCase()).size > 1);
+}
+
+/** A kind with no entry is dropped. The raw kind is never printed. Filler text is dropped too. */
 function mapLine(kind: string, text: string): Omit<LogLine, "ts"> | null {
-  const body = text.trim().slice(0, 80);
+  const raw = text.trim();
+  if (isFiller(raw)) return null;
+  const body = raw.slice(0, 80);
   switch (kind) {
     case "start":
       return { cls: "", mark: "", text: "Starting up…" };
@@ -560,11 +595,33 @@ function logPager(page: number, pages: number): string {
   );
 }
 
+function slotMark(mark: string): string {
+  if (mark === "!") {
+    return `<span class="lg-ic err" role="img" aria-label="Error"><svg width="3" height="11" viewBox="0 0 2 7" shape-rendering="crispEdges"><rect width="2" height="4" fill="${INK}"/><rect y="5" width="2" height="2" fill="${INK}"/></svg></span>`;
+  }
+  if (mark === "?") {
+    const rects = [
+      [1, 0],
+      [2, 0],
+      [3, 0],
+      [0, 1],
+      [4, 1],
+      [4, 2],
+      [3, 3],
+      [2, 4],
+      [2, 6],
+    ]
+      .map(([x, y]) => `<rect x="${x}" y="${y}" width="1" height="1" fill="${INK}"/>`)
+      .join("");
+    return `<span class="lg-ic ask" role="img" aria-label="Needs you"><svg width="8" height="12" viewBox="0 0 5 7" shape-rendering="crispEdges">${rects}</svg></span>`;
+  }
+  return "";
+}
+
 function logView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, list: Action[]): { mode: string; sections: Sections } {
   const sprite = spriteForAgent(agent, input.appearance.characters);
   const parent = agent.parent_id ? snap.summary?.agents.find((item) => item.id === agent.parent_id) : undefined;
   const status = logStatus(agent, input.now);
-  const mark = status.cls === "err" ? "! " : status.cls === "ask" ? "? " : "";
   const lines = mappedLog(agent);
   const size = input.wide ? LOG_SCREEN : LOG_DEVICE;
   const pages = input.wide ? 1 : Math.max(1, Math.ceil(lines.length / LOG_DEVICE));
@@ -574,7 +631,7 @@ function logView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, list: Act
     .map(
       (line) =>
         `<div class="lg-row${line.cls ? ` ${line.cls}` : ""}"><span class="lg-tm">${esc(agoLabel(line.ts, input.now))}</span>` +
-        `<span class="lg-slot">${line.mark ? esc(line.mark) : ""}</span><span class="lg-tx">${esc(line.text)}</span></div>`,
+        `<span class="lg-slot">${slotMark(line.mark)}</span><span class="lg-tx">${esc(line.text)}</span></div>`,
     )
     .join("");
   const name = agent.parent_id ? displayName(agent) : agent.bot;
@@ -583,7 +640,7 @@ function logView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, list: Act
     `<div class="lg-h"><span class="t-pet">${character(sprite, 28, visualOf(agent, input.now), "", false)}</span>` +
     `<div class="lg-id"><span class="lg-nm">${esc(name.toUpperCase())}</span>` +
     `${parent ? `<span class="lg-of">${esc(parent.bot)}</span>` : ""}</div></div>` +
-    `<div class="lg-sub${status.cls ? ` ${status.cls}` : ""}">${esc(mark)}${esc(status.text)}</div>` +
+    `<div class="lg-sub${status.cls ? ` ${status.cls}` : ""}">${esc(status.text)}</div>` +
     `<div class="lg-list">${rows}</div></div>`;
   const mid = pages > 1 ? logPager(page, pages) : "";
   return { mode: "v vlog", sections: { head: header("LOG", snap, mid), body, foot: footer(list, "bot") } };

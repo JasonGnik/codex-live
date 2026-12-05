@@ -6,7 +6,7 @@ The popup is a frameless shell on the desktop. It is on screen when the app open
 
 - `widget-open` shows the egg as soon as the popup loads, expanded, with launch at login on. The shell id is `lemon-pop` and `settings.json` has an empty bot-to-character map.
 - `widget-drag` drags from the egg and not from a button or a bot cell.
-- `widget-charm` collapses to an 84×100 charm and expands again. The count and the alert sit inside that window, on the lower right of the LCD. Dragging the charm does not expand it.
+- `widget-charm` collapses to an 84×100 charm and expands again. The count stays on the lower right of the LCD. The needs-you mark sits on the left of the shell, inside the window and clear of the energy pellets. Dragging the charm does not expand it.
 - `widget-position` saves placement and logical position, and a reloaded popup is still the charm.
 - `widget-spaces` locks the macOS panel policy: always on top, every Space, full-screen auxiliary, status level.
 - `widget-shape` is a transparent window sized to the egg, with the screen inside the shell and the corner outside it.
@@ -34,7 +34,7 @@ Preconditions:
 - **Drag.** The shell carries `data-tauri-drag-region="deep"`. The nub carries `data-tauri-drag-region="false"`. A press on the shell, inside the corner grips, asks the bridge to drag. A press on button A does not, and neither does a press on a bot cell. B back on the drill returns to the rows.
 - **Resize.** Drag the bottom-right grip 80 pixels. The scale lands between 1.15 and 1.25, width over height stays 400/500, and a reload keeps that scale. The check then restores scale 1.
 - **Screen.** Double-click the LCD top bar. The egg hides, the window is 520 by 496, the top bar still drags, a row still opens, and a reload stays on the screen. Double-click again and the egg is back at 400 by 500.
-- **Charm.** Press the nub. The charm is 72 by 92, the shell is hidden, the badge is a count above zero, and a sprite is on the charm. Drag the charm. It stays collapsed and the bridge records the drag. Click the charm. The shell and its top bar return. Evidence gains `charm.png`.
+- **Charm.** Press the nub. The charm window is 84 by 100, the shell is hidden, the badge is a count above zero, and a sprite is on the charm. The needs-you mark is left of the energy pellets and still inside the window. The count stays on the lower right. Drag the charm. It stays collapsed and the bridge records the drag. Click the charm. The shell and its top bar return. Evidence gains `charm.png`.
 - **Position.** `cargo test --manifest-path app/src-tauri/Cargo.toml --lib chrome_roundtrip` passes: a missing file is the default, a saved logical position and a collapsed placement load back, and an older file without the login field stays on. Then MIN, reload the popup, and the charm is still the thing on screen. Click it to open the egg again.
 - **Spaces.** `cargo test --manifest-path app/src-tauri/Cargo.toml --lib fullscreen_policy` passes. The policy opens on launch, does not hide on blur, is transparent, undecorated, always on top, on every Space, and is a non-activating panel at level 25 (`NSStatusWindowLevel`) with collection behavior `canJoinAllSpaces | stationary | fullScreenAuxiliary` (`1 | 16 | 256`).
 - **Shape.** The body and the shell backgrounds are transparent, the body has no border, the egg path does not cover the corner at (2, 2) and does cover (240, 360), the LCD fill is opaque, the shell box is 400 by 500, and the bridge was asked to size the window to that box. Evidence gains `widget.png`.
