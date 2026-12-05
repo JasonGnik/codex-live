@@ -2318,18 +2318,109 @@ async function checkDeviceLog(ctx) {
         body: JSON.stringify({ layout: "stress", attention }),
       });
       if (!res.ok) throw new Error(`stress cast ${res.status}`);
+      const marker = attention === "error" ? "Error" : "Waiting for approval";
+      await page.waitForFunction((word) => {
+        const tiles = [...document.querySelectorAll(".vtl")];
+        return tiles.length === 1 && (tiles[0].textContent ?? "").includes(word);
+      }, marker, { timeout: 15000 });
+      if (hint(await footerLabels(page), "A")) throw new Error(`${attention} main showed A for the only working bot`);
       await page.locator("[data-bot='Kardashev Clock']").click();
       await page.locator(".bp").waitFor({ timeout: 15000 });
+      const opened = await footerLabels(page);
+      if (hint(opened, "A") !== "Next: scout" || hint(opened, "B") !== "Open Kardashev Clock log" || hint(opened, "C") !== "Sleeping") {
+        throw new Error(`${attention} header footer ${JSON.stringify(opened)}`);
+      }
+      await assertHintFits(page, "C", "Sleeping");
+      const covered = await page.evaluate(() => {
+        const b = [...document.querySelectorAll(".v-k")].find((el) => (el.querySelector(".kc")?.textContent ?? "").trim() === "B");
+        const c = [...document.querySelectorAll(".v-k")].find((el) => (el.querySelector(".kc")?.textContent ?? "").trim() === "C");
+        const name = b?.querySelector(".kname")?.getBoundingClientRect();
+        const cbox = c?.getBoundingClientRect();
+        if (name && cbox && name.right > cbox.left + 0.5) return "B name covers the C hint";
+        return "";
+      });
+      if (covered) throw new Error(covered);
       await page.locator(".hr", { hasText: "scout" }).click();
       const stressed = await footerLabels(page);
-      if (hint(stressed, "A") !== "Next: Kardashev Clock" || hint(stressed, "C") !== "Sleeping") {
+      if (hint(stressed, "A") || hint(stressed, "B") !== "Open scout log" || hint(stressed, "C") !== "Sleeping") {
         throw new Error(`${attention} footer ${JSON.stringify(stressed)}`);
       }
+      const row = await page.locator(".hr.sel").getAttribute("data-row");
+      await page.keyboard.press("a");
+      await page.locator(".hit[data-act=next]").click();
+      if ((await page.locator(".hr.sel").getAttribute("data-row")) !== row) throw new Error("hidden A wrapped back to the same bot");
       await assertBackClear(page);
       await assertHintFits(page, "C", "Sleeping");
-      await assertHintFits(page, "A", "Next: Kardashev Clock");
+      const helper = await page.locator(".hr", { hasText: "scout" }).evaluate((node) => {
+        const activity = node.querySelector(".hl2");
+        const word = node.querySelector(".hs-word");
+        const dot = node.querySelector(".hs-dot");
+        if (!activity || !word || !dot) return { missing: true };
+        const wordStyle = getComputedStyle(word);
+        const dotStyle = getComputedStyle(dot);
+        return {
+          text: (activity.textContent ?? "").trim(),
+          clipped: activity.scrollWidth > activity.clientWidth + 1,
+          font: parseFloat(wordStyle.fontSize),
+          tight: node.classList.contains("tight"),
+          wordHidden: wordStyle.display === "none",
+          dotOn: dotStyle.display !== "none" && dot.getBoundingClientRect().width >= 5,
+        };
+      });
+      if (helper.missing || helper.text !== "Writing the draft" || helper.clipped) {
+        throw new Error(`helper activity ${JSON.stringify(helper)}`);
+      }
+      if (helper.font < 16) throw new Error(`status type shrunk to ${helper.font}`);
+      if (helper.tight && !(helper.wordHidden && helper.dotOn)) throw new Error(`tight row kept the status word ${JSON.stringify(helper)}`);
       const badge = attention === "error" ? ".alert.err" : ".alert.ask";
       if (!(await page.locator(`.bp-h ${badge}`).count())) throw new Error(`${attention} badge missing`);
+      if (attention === "error") {
+        const now = ((await page.locator(".bp [data-k=now]").innerText()).replace(/\s+/g, " ").trim());
+        if (now !== "Now Login failed on the CRM") throw new Error(`error now ${now}`);
+        const tokens = (await page.locator(".tok").innerText()).replace(/\s+/g, " ");
+        if (!tokens.includes("this run · ")) throw new Error(`token space ${tokens}`);
+        const gap = await page.evaluate(() => {
+          const pips = document.querySelector(".bp .pips")?.getBoundingClientRect();
+          const count = document.querySelector(".step-count")?.getBoundingClientRect();
+          if (!pips || !count) return -1;
+          return count.left - pips.right;
+        });
+        if (gap < 5.5 || gap > 8) throw new Error(`step gap ${gap}`);
+      }
+    }
+    await reachMain(page);
+    const bare = await fetch(`${ctx.instance.serverUrl}/cast`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        layout: "stress",
+        attention: "error",
+        reason: false,
+        activity: "Writing the draft notes now",
+      }),
+    });
+    if (!bare.ok) throw new Error(`bare error cast ${bare.status}`);
+    await page.locator("[data-bot='Kardashev Clock']").click();
+    await page.locator(".bp").waitFor({ timeout: 15000 });
+    await page.waitForFunction(() => !document.querySelector(".bp [data-k=now]"), null, { timeout: 15000 });
+    if (await page.locator(".bp [data-k=now]").count()) throw new Error("Now stayed without a reason");
+    if ((await page.locator(".vchip").innerText()).trim() !== "Error") throw new Error("error chip missing");
+    await page.waitForFunction(() => document.querySelector(".hr.tight .hs-dot"));
+    const swapped = await page.locator(".hr", { hasText: "scout" }).evaluate((node) => {
+      const activity = node.querySelector(".hl2");
+      const word = node.querySelector(".hs-word");
+      const dot = node.querySelector(".hs-dot");
+      const dotBox = dot.getBoundingClientRect();
+      return {
+        text: (activity?.textContent ?? "").trim(),
+        clipped: activity.scrollWidth > activity.clientWidth + 1,
+        font: parseFloat(getComputedStyle(word).fontSize),
+        wordHidden: getComputedStyle(word).display === "none",
+        dot: dotBox.width >= 5 && dotBox.height >= 5,
+      };
+    });
+    if (swapped.text !== "Writing the draft notes now" || swapped.clipped || !swapped.wordHidden || !swapped.dot || swapped.font < 16) {
+      throw new Error(`tight helper ${JSON.stringify(swapped)}`);
     }
   } finally {
     await fetch(`${ctx.instance.serverUrl}/cast`, { method: "DELETE" }).catch(() => {});

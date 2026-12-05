@@ -556,9 +556,13 @@ textarea:focus { outline: 1px solid var(--soft); }
 #app.v .h-t { display: flex; align-items: center; justify-content: space-between; height: 13px; font: 8px/8px "Press Start 2P", monospace; color: var(--soft); }
 #app.v .h-t em { font: 16px/15px "VT323", monospace; }
 #app.v .hr { display: flex; align-items: center; gap: 4px; height: 17px; min-width: 0; width: 100%; text-align: left; }
-#app.v .hr .hn { width: 64px; flex: none; color: var(--c); }
-#app.v .hr .hl2 { flex: 1; }
-#app.v .hr .hs { flex: none; width: 58px; }
+#app.v .hr .hn { width: auto; max-width: 72px; flex: 0 0 auto; color: var(--c); }
+#app.v .hr .hl2 { flex: 1 1 auto; min-width: 0; padding-right: 6px; }
+#app.v .hr .hs { flex: 0 0 auto; width: auto; display: flex; align-items: center; }
+#app.v .hr .hs-dot { display: none; width: 6px; height: 6px; background: currentColor; flex: none; }
+#app.v .hr.tight .hs-word { display: none; }
+#app.v .hr.tight .hs-dot { display: block; }
+#app.v .step-count { margin-left: 6px; }
 #app.v .s-working { color: #b6ff3b; }
 #app.v .s-thinking { color: #ffe14a; }
 #app.v .s-done, #app.v .s-idle { color: var(--dim); }

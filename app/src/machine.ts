@@ -144,20 +144,24 @@ function botActions(device: Device, ctx: ActionContext): Action[] {
   const selected = rows[at] ?? device.drill ?? "";
   const out: Action[] = [];
   if (rows.length > 1) {
-    const next = rows[wrap(at + 1, rows.length)];
-    const nextName = ctx.rowName(next) || "bot";
-    out.push({
-      key: "A",
-      input: "next",
-      label: `Next: ${nextName}`,
-      hintName: nextName,
-      apply: (current) => ({
-        device: { ...current, row: wrap(current.row + 1, rows.length) },
-        edit: null,
-        advanced: false,
-        github: false,
-      }),
-    });
+    const nextAt = wrap(at + 1, rows.length);
+    const next = rows[nextAt];
+    // The last helper wraps to this bot. That is not a next step, so A stays hidden.
+    if (next && next !== device.drill) {
+      const nextName = ctx.rowName(next) || "bot";
+      out.push({
+        key: "A",
+        input: "next",
+        label: `Next: ${nextName}`,
+        hintName: nextName,
+        apply: (current) => ({
+          device: { ...current, row: wrap(current.row + 1, rows.length) },
+          edit: null,
+          advanced: false,
+          github: false,
+        }),
+      });
+    }
   }
   if (selected) {
     const openName = ctx.rowName(selected) || "bot";

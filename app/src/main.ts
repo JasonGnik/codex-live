@@ -96,9 +96,21 @@ function render() {
     const view = deviceView(snap, screen());
     patch(view.mode, view.sections);
   }
+  fitHelperRows();
   tick();
   void announce();
   if (document.body.dataset.surface === "screen") void fit();
+}
+
+/** A tight helper row gives the activity the width and keeps status as a colored dot. */
+function fitHelperRows() {
+  for (const row of root.querySelectorAll<HTMLElement>(".hr")) {
+    if (row.dataset.fit === "1") continue;
+    const activity = row.querySelector<HTMLElement>(".hl2");
+    if (!activity || activity.clientWidth < 8) continue;
+    if (activity.scrollWidth > activity.clientWidth + 1) row.classList.add("tight");
+    row.dataset.fit = "1";
+  }
 }
 
 function tick() {
@@ -643,6 +655,13 @@ async function start() {
   config = await invoke<Config>("get_config");
   if (!snap) snap = await invoke<FeedSnapshot>("feed_snapshot");
   render();
+  void document.fonts?.ready.then(() => {
+    for (const row of root.querySelectorAll<HTMLElement>(".hr")) {
+      delete row.dataset.fit;
+      row.classList.remove("tight");
+    }
+    fitHelperRows();
+  });
   await fit();
   window.setInterval(() => {
     if (ticking()) tick();

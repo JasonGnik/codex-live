@@ -61,7 +61,9 @@ createServer((req, res) => {
     req.on("end", () => {
       const payload = JSON.parse(Buffer.concat(chunks).toString() || "{}");
       hold = true;
-      summary = payload.layout === "stress" ? stressSummary(payload.attention === "error" ? "error" : "needs_you") : castSummary(Number(payload.count));
+      summary = payload.layout === "stress"
+        ? stressSummary(payload.attention === "error" ? "error" : "needs_you", payload.reason !== false, payload.activity)
+        : castSummary(Number(payload.count));
       push();
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, agents: summary.agents.length }));
@@ -293,7 +295,7 @@ function demo(step) {
  * One awake bot with the longest built-in name, plus a helper.
  * Needs-you or error, so the badge and a long `[A] Next:` hint share the screen.
  */
-function stressSummary(attention) {
+function stressSummary(attention, withReason = true, activity) {
   const base = demo(0);
   const now = Date.now();
   const clock = base.agents.find((agent) => agent.bot === "Kardashev Clock" && !agent.parent_id);
@@ -308,7 +310,7 @@ function stressSummary(attention) {
   clock.last_activity_at = new Date(now - 1000).toISOString();
   clock.last_activity_ms = now - 1000;
   clock.ended_at = null;
-  clock.reason_plain = error ? "Login failed on the CRM" : "";
+  clock.reason_plain = error && withReason ? "Login failed on the CRM" : "";
   clock.steps = error
     ? [
         { label: "Open the CRM", status: "done" },
@@ -331,7 +333,7 @@ function stressSummary(attention) {
   helper.attention = "none";
   helper.state = "working";
   helper.status = "working";
-  helper.plain_activity = "Writing the draft";
+  helper.plain_activity = typeof activity === "string" && activity ? activity : "Writing the draft";
   helper.steps = [];
   helper.children = [];
   helper.reason_plain = "";

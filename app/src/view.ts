@@ -405,7 +405,7 @@ function tokenLine(agent: Agent): string {
   const fresh = tokens.new_tokens;
   if (fresh <= 0 && tokens.cached_input <= 0) return "";
   const head = `<b>${formatCount(fresh)} tokens this run</b>`;
-  const cache = tokens.cached_input > 0 ? `<span> · ${formatCount(tokens.cached_input)} from cache</span>` : "";
+  const cache = tokens.cached_input > 0 ? `<span class="cache">&nbsp;· ${formatCount(tokens.cached_input)} from cache</span>` : "";
   return `<div class="ln tok">${head}${cache}</div>`;
 }
 
@@ -542,7 +542,7 @@ function botView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, list: Act
         `${character(sprite, 16, visualOf(kid, input.now), "", false)}` +
         `<span class="hn one">${esc(displayName(kid))}</span>` +
         `<span class="hl2 one">${activity ? esc(activity) : ""}</span>` +
-        `<span class="hs s-${esc(kid.state)}">${esc(word)}</span></button>`
+        `<span class="hs s-${esc(kid.state)}" aria-label="${esc(word)}"><span class="hs-word">${esc(word)}</span><i class="hs-dot" aria-hidden="true"></i></span></button>`
       );
     })
     .join("");
@@ -556,7 +556,8 @@ function botView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, list: Act
         .join("")}</div>`
     : "";
   const tokens = tokenLine(agent);
-  const now = line ? `<div class="ln"><span class="lbl">Now</span><span class="one">${esc(line)}</span></div>` : "";
+  const nowLine = agent.state === "error" || agent.attention === "error" ? reasonPlain(agent) : line;
+  const now = nowLine ? `<div class="ln" data-k="now"><span class="lbl">Now</span><span class="one">${esc(nowLine)}</span></div>` : "";
   const body =
     `<div class="bp" style="--c:${sprite.color}">` +
     `<button type="button" class="bp-back" data-nav="main" data-tauri-drag-region="false">◂ Main</button>` +
