@@ -131,7 +131,11 @@ impl SseParser {
             if line.is_empty() {
                 if !self.data.is_empty() {
                     let event = std::mem::take(&mut self.event);
-                    let event = if event.is_empty() { "message".into() } else { event };
+                    let event = if event.is_empty() {
+                        "message".into()
+                    } else {
+                        event
+                    };
                     out.push((event, std::mem::take(&mut self.data)));
                 }
                 self.event.clear();

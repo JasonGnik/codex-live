@@ -1,0 +1,325 @@
+//! Where the floating widget sits, and whether it is the egg or the charm.
+//!
+//! This is the only record of that. The OS window is never minimized: `collapsed`
+//! is a small charm the shell draws, and `expanded` is the device. Position is the
+//! window's top-left in logical pixels. Launch-at-login is the same record so a
+//! relaunch restores one thing, not three.
+
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Manager};
+
+/// `canJoinAllSpaces`. The window is on every Space.
+pub const JOIN_ALL_SPACES: u64 = 1 << 0;
+/// `stationary`. Mission Control does not sweep the widget away.
+pub const STATIONARY: u64 = 1 << 4;
+/// `fullScreenAuxiliary`. The window may share a Space with a full-screen app.
+pub const FULL_SCREEN_AUXILIARY: u64 = 1 << 8;
+/// `NSStatusWindowLevel`. A panel level, above `NSFloatingWindowLevel` (4).
+pub const STATUS_LEVEL: i64 = 25;
+
+/// What we ask the desktop for. Platform code applies this; it does not invent a second policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopPolicy {
+    /// Show the widget when the process starts. The tray is a later hide/show.
+    pub open_on_launch: bool,
+    /// Losing focus must not hide the widget.
+    pub hide_on_blur: bool,
+    pub decorations: bool,
+    pub transparent: bool,
+    pub shadow: bool,
+    pub always_on_top: bool,
+    pub all_spaces: bool,
+    pub skip_taskbar: bool,
+    /// macOS `ActivationPolicy::Accessory`: no Dock icon. Other desktops skip the taskbar.
+    pub accessory: bool,
+    /// Convert the macOS window to an NSPanel. That is what full-screen Spaces actually honor.
+    pub panel: bool,
+    /// `NSWindowStyleMaskNonactivatingPanel`: clicks do not pull the app to the foreground.
+    pub nonactivating: bool,
+    /// `NSWindowCollectionBehavior` bits. See the constants above.
+    pub collection_behavior: u64,
+    /// `NSWindow` level. `25` is `NSStatusWindowLevel`.
+    pub window_level: i64,
+}
+
+pub fn desktop_policy() -> DesktopPolicy {
+    DesktopPolicy {
+        open_on_launch: true,
+        hide_on_blur: false,
+        decorations: false,
+        transparent: true,
+        shadow: false,
+        always_on_top: true,
+        all_spaces: true,
+        skip_taskbar: true,
+        accessory: true,
+        panel: true,
+        nonactivating: true,
+        collection_behavior: JOIN_ALL_SPACES | STATIONARY | FULL_SCREEN_AUXILIARY,
+        window_level: STATUS_LEVEL,
+    }
+}
+
+/// Logical size of the window for one placement. The shell fills this rect.
+/// Pixels outside the egg stay transparent, so the window's rectangle is not a black box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Expanded is the device. Collapsed is the charm. There is no OS minimize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+    Expanded,
+    Collapsed,
+}
+
+impl Placement {
+    pub fn frame(self) -> Frame {
+        match self {
+            // The placeholder egg. The shell CSS uses the same width and height,
+            // which `window_state` reports, so the window and the drawing stay one size.
+            Placement::Expanded => Frame {
+                width: 480,
+                height: 720,
+            },
+            Placement::Collapsed => Frame {
+                width: 56,
+                height: 56,
+            },
+        }
+    }
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self::Expanded
+    }
+}
+
+fn login_on_by_default() -> bool {
+    true
+}
+
+/// The persisted widget. `width` and `height` are not stored; they come from [`Placement::frame`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowChrome {
+    pub placement: Placement,
+    #[serde(default)]
+    pub x: Option<i32>,
+    #[serde(default)]
+    pub y: Option<i32>,
+    #[serde(default = "login_on_by_default")]
+    pub launch_at_login: bool,
+}
+
+impl Default for WindowChrome {
+    fn default() -> Self {
+        Self {
+            placement: Placement::Expanded,
+            x: None,
+            y: None,
+            launch_at_login: true,
+        }
+    }
+}
+
+/// What the webview reads. Size is derived so the shell and the window cannot disagree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WindowSnapshot {
+    pub placement: Placement,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub launch_at_login: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl WindowChrome {
+    pub fn frame(&self) -> Frame {
+        self.placement.frame()
+    }
+
+    pub fn snapshot(&self) -> WindowSnapshot {
+        let frame = self.frame();
+        WindowSnapshot {
+            placement: self.placement,
+            x: self.x,
+            y: self.y,
+            launch_at_login: self.launch_at_login,
+            width: frame.width,
+            height: frame.height,
+        }
+    }
+
+    /// Remember a top-left in logical pixels. Returns whether it changed.
+    pub fn note_position(&mut self, x: i32, y: i32) -> bool {
+        let next = (Some(x), Some(y));
+        if (self.x, self.y) == next {
+            return false;
+        }
+        self.x = Some(x);
+        self.y = Some(y);
+        true
+    }
+}
+
+/// A bad or missing file is the default widget: expanded, unplaced, login on.
+pub fn parse(text: &str) -> WindowChrome {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+pub fn load_path(path: &Path) -> WindowChrome {
+    std::fs::read_to_string(path)
+        .map(|text| parse(&text))
+        .unwrap_or_default()
+}
+
+pub fn save_path(path: &Path, chrome: &WindowChrome) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let json = serde_json::to_string_pretty(chrome).expect("window chrome serializes");
+    std::fs::write(path, json + "\n")
+}
+
+fn path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| dir.join("window.json"))
+}
+
+pub fn load(app: &AppHandle) -> WindowChrome {
+    path(app).map(|p| load_path(&p)).unwrap_or_default()
+}
+
+pub fn save(app: &AppHandle, chrome: &WindowChrome) -> Result<(), String> {
+    let path = path(app).ok_or("no app config dir")?;
+    save_path(&path, chrome).map_err(|err| format!("can't write {}: {err}", path.display()))
+}
+
+/// Reject a measurement that is not a real shell size. Non-finite numbers fall back to the egg.
+pub fn clamp_frame(width: f64, height: f64) -> (f64, f64) {
+    if !width.is_finite() || !height.is_finite() {
+        let frame = Placement::Expanded.frame();
+        return (frame.width as f64, frame.height as f64);
+    }
+    (
+        width.clamp(56.0, 900.0).round(),
+        height.clamp(56.0, 1200.0).round(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fullscreen_policy() {
+        let policy = desktop_policy();
+        assert!(policy.open_on_launch);
+        assert!(!policy.hide_on_blur);
+        assert!(!policy.decorations);
+        assert!(policy.transparent);
+        assert!(!policy.shadow);
+        assert!(policy.always_on_top);
+        assert!(policy.all_spaces);
+        assert!(policy.skip_taskbar);
+        assert!(policy.accessory);
+        assert!(policy.panel);
+        assert!(policy.nonactivating);
+        assert_eq!(policy.window_level, STATUS_LEVEL, "NSStatusWindowLevel");
+        assert_eq!(
+            policy.collection_behavior & JOIN_ALL_SPACES,
+            JOIN_ALL_SPACES
+        );
+        assert_eq!(
+            policy.collection_behavior & FULL_SCREEN_AUXILIARY,
+            FULL_SCREEN_AUXILIARY
+        );
+        assert_eq!(policy.collection_behavior & STATIONARY, STATIONARY);
+        assert_eq!(
+            policy.collection_behavior,
+            JOIN_ALL_SPACES | STATIONARY | FULL_SCREEN_AUXILIARY
+        );
+    }
+
+    #[test]
+    fn frames_match_the_shell() {
+        assert_eq!(
+            Placement::Expanded.frame(),
+            Frame {
+                width: 480,
+                height: 720
+            }
+        );
+        assert_eq!(
+            Placement::Collapsed.frame(),
+            Frame {
+                width: 56,
+                height: 56
+            }
+        );
+        let snap = WindowChrome::default().snapshot();
+        assert_eq!((snap.width, snap.height), (480, 720));
+        assert!(snap.launch_at_login);
+        assert_eq!(snap.placement, Placement::Expanded);
+        assert_eq!((snap.x, snap.y), (None, None));
+    }
+
+    #[test]
+    fn chrome_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("codex-live-window-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("window.json");
+
+        assert_eq!(load_path(&path), WindowChrome::default());
+        assert_eq!(parse("not json"), WindowChrome::default());
+        // A file from before launch-at-login existed stays on.
+        let partial: WindowChrome = parse(r#"{"placement":"collapsed","x":12,"y":-4}"#);
+        assert!(partial.launch_at_login);
+        assert_eq!(partial.placement, Placement::Collapsed);
+        assert_eq!((partial.x, partial.y), (Some(12), Some(-4)));
+
+        let mut chrome = WindowChrome::default();
+        assert!(chrome.note_position(320, 48));
+        assert!(!chrome.note_position(320, 48));
+        chrome.placement = Placement::Collapsed;
+        chrome.launch_at_login = false;
+        save_path(&path, &chrome).unwrap();
+        let loaded = load_path(&path);
+        assert_eq!(loaded, chrome);
+        assert_eq!(loaded.snapshot().width, 56);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clamp_rejects_nonsense() {
+        assert_eq!(clamp_frame(480.2, 719.6), (480.0, 720.0));
+        assert_eq!(clamp_frame(10.0, 9_999.0), (56.0, 1200.0));
+        assert_eq!(clamp_frame(f64::NAN, 10.0), (480.0, 720.0));
+    }
+
+    /// The integers `apply_panel` passes to AppKit are the ones `fullscreen_policy` locks.
+    /// This runs on a Mac, where the nspanel types exist, and fails if those builders drift.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nspanel_bits_match_policy() {
+        let policy = desktop_policy();
+        let behavior = tauri_nspanel::CollectionBehavior::new()
+            .can_join_all_spaces()
+            .stationary()
+            .full_screen_auxiliary();
+        assert_eq!(behavior.value().bits() as u64, policy.collection_behavior);
+        assert_eq!(
+            tauri_nspanel::PanelLevel::Status.value(),
+            policy.window_level
+        );
+    }
+}

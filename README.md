@@ -49,9 +49,13 @@ cloudflared tunnel --url http://127.0.0.1:8787
 
 Put Access on the hostname before you rely on it. The popup then uses that `https://` URL.
 
-## Desktop popup
+## Desktop widget
 
-The popup is a Tauri window. On macOS it sits in the menu bar. Windows and Linux get a normal window. It does not talk to the agents. It subscribes to one or more codex-live servers and merges them. Each cell shows the provider. When two servers are connected, each cell also shows the host it came from (a Grok Bot box plus a laptop, for example).
+The desktop app is a frameless transparent window shaped like a placeholder egg. It opens on launch, stays above other windows, and on macOS it is an NSPanel on every Space, including over a full-screen app (`canJoinAllSpaces | stationary | fullScreenAuxiliary`, status window level). There is no Dock icon. Drag the shell. MIN collapses it to a 56px charm; click the charm to open the egg. The tray icon still shows, hides, and quits, and it does not move the window. Launch at login is on until you turn it off in settings.
+
+The window remembers its logical position and whether it was the egg or the charm in `window.json`, next to the server list. `settings.json` is the other local file: the selected shell id and a bot-to-character map. The map is empty. The shell is one record in `app/src/shell.ts`: an id, an SVG body, color tokens, an LCD rect, and button slots. The only record today is `lemon-pop`, and its drawing is the placeholder egg. The window is sized to whichever of the egg or the charm is showing, so the corners outside the drawing stay transparent.
+
+It does not talk to the agents. It subscribes to one or more codex-live servers and merges them. Each cell shows the provider. When two servers are connected, each cell also shows the host it came from (a Grok Bot box plus a laptop, for example).
 
 By default the popup asks for `/events?delta=true&active=true` and shows only bots that are working right now. A bot with no active agent is absent. An agent is active when its process is alive, or its session was updated within 120 seconds (`ACTIVE_SECS`), or it is a sub-agent of an active parent. `SHOW RECENT` asks for the full 24-hour window. `GET /summary` without `active=true` still returns that full window. The footer counts the agents in the response. The weekly limit stays in the header either way. When nothing is active the playground shows "No bots working right now".
 

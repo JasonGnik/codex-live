@@ -5,18 +5,33 @@ import "./design/playground.css";
 import "./app.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { applyChrome, type WindowState } from "./chrome";
 import { duration, type Config, type FeedSnapshot } from "./model";
+import { DEFAULT_SHELL_ID, installShell, paintCharm, resolveShell, type LocalSettings } from "./shell";
 import { drillView, mainView, offlineView, settingsView, type Sections } from "./view";
 
 type Route = { kind: "main" } | { kind: "drill"; id: string } | { kind: "settings" };
 
+const device = document.getElementById("device")!;
+let appearance: LocalSettings = { shell: DEFAULT_SHELL_ID, characters: {} };
+installShell(device, resolveShell(appearance.shell));
 const root = document.getElementById("app")!;
 let snap: FeedSnapshot | undefined;
 let config: Config = { servers: [] };
+let chrome: WindowState = {
+  placement: "expanded",
+  x: null,
+  y: null,
+  launch_at_login: true,
+  width: 480,
+  height: 720,
+};
 let route: Route = { kind: "main" };
 let recent = false;
 let settingsError = "";
 let visible = !document.hidden;
+/** Set when a charm press turned into a drag, so the click does not expand it. */
+let charmDragged = false;
 const seen = new Map<string, number>();
 
 function observe(s: FeedSnapshot) {
@@ -52,7 +67,7 @@ function patch(mode: string, sections: Sections) {
 function render() {
   if (!visible || !snap) return;
   if (route.kind === "settings") {
-    patch("settings", settingsView(snap, config.servers, settingsError));
+    patch("settings", settingsView(snap, config.servers, settingsError, chrome.launch_at_login));
   } else if (snap.status === "offline" || !snap.summary) {
     patch("offline", offlineView(snap));
   } else if (route.kind === "drill") {
@@ -103,6 +118,18 @@ root.addEventListener("click", async (e) => {
     render();
     return;
   }
+  if (act === "login") {
+    const enabled = t.closest<HTMLElement>("[data-act=login]")?.getAttribute("aria-pressed") !== "true";
+    try {
+      chrome = await invoke<WindowState>("set_launch_at_login", { enabled });
+      applyChrome(chrome);
+      settingsError = "";
+    } catch (err) {
+      settingsError = String(err);
+    }
+    render();
+    return;
+  }
   if (act === "save") {
     const text = (document.getElementById("servers") as HTMLTextAreaElement).value;
     try {
@@ -123,19 +150,102 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("visibilitychange", () => setVisible(!document.hidden));
 
+const BLOCK_DRAG = "button, a, input, textarea, select, [data-tauri-drag-region='false'], [data-id]";
+
+document.addEventListener(
+  "mousedown",
+  (e) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("#charm")) return;
+    if (target.closest(BLOCK_DRAG)) return;
+    if (!target.closest("[data-tauri-drag-region]")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void invoke("drag_window");
+  },
+  true,
+);
+
+let charmPress: { x: number; y: number; moved: boolean } | null = null;
+document.addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  const target = e.target as HTMLElement;
+  if (!target.closest("#charm")) return;
+  charmPress = { x: e.clientX, y: e.clientY, moved: false };
+});
+document.addEventListener("mousemove", (e) => {
+  if (!charmPress || charmPress.moved) return;
+  if (Math.hypot(e.clientX - charmPress.x, e.clientY - charmPress.y) < 5) return;
+  charmPress.moved = true;
+  charmDragged = true;
+  void invoke("drag_window");
+});
+document.addEventListener("mouseup", (e) => {
+  const press = charmPress;
+  charmPress = null;
+  if (!press || press.moved) return;
+  if ((e.target as HTMLElement).closest("#charm")) void place("expanded");
+});
+document.addEventListener(
+  "click",
+  (e) => {
+    const target = e.target as HTMLElement;
+    if (target.closest("#charm") && charmDragged) {
+      e.preventDefault();
+      e.stopPropagation();
+      charmDragged = false;
+      return;
+    }
+    if (target.closest<HTMLElement>("[data-act]")?.dataset.act === "collapse") void place("collapsed");
+  },
+  true,
+);
+
+async function place(placement: WindowState["placement"]) {
+  chrome = await invoke<WindowState>("set_placement", { placement });
+  applyChrome(chrome);
+  paintCharm(snap);
+  render();
+  await fit();
+}
+
+async function fit() {
+  const el = document.getElementById(chrome.placement === "collapsed" ? "charm" : "shell");
+  if (!el) return;
+  const box = el.getBoundingClientRect();
+  await invoke("fit_window", { width: box.width, height: box.height });
+}
+
 async function start() {
+  applyChrome(chrome);
   await listen<FeedSnapshot>("feed", (e) => {
     snap = e.payload;
     observe(snap);
+    paintCharm(snap);
     render();
   });
   await listen<boolean>("popup-visible", (e) => setVisible(e.payload));
+  try {
+    chrome = await invoke<WindowState>("window_state");
+    applyChrome(chrome);
+  } catch {
+    // The shell still shows. A missing command must not leave the widget blank.
+  }
+  try {
+    appearance = await invoke<LocalSettings>("get_settings");
+    installShell(device, resolveShell(appearance.shell));
+  } catch {
+    // The placeholder shell stays. A missing settings file must not blank the LCD.
+  }
   config = await invoke<Config>("get_config");
   if (!snap) {
     snap = await invoke<FeedSnapshot>("feed_snapshot");
     observe(snap);
   }
+  paintCharm(snap);
   render();
+  await fit();
   setInterval(() => visible && tick(), 1000);
 }
 

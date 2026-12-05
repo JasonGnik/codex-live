@@ -64,6 +64,7 @@ node .cursor/skills/verify-codex-live/verify.mjs drive providers
 node .cursor/skills/verify-codex-live/verify.mjs drive servers
 node .cursor/skills/verify-codex-live/verify.mjs drive builds
 node .cursor/skills/verify-codex-live/verify.mjs drive active
+node .cursor/skills/verify-codex-live/verify.mjs drive widget
 ```
 
 Each feature file says which launch makes every one of its ids PASS. The script prints `PASS`, `SKIP`, or `FAIL` and the observed text. Exit 0 means every applicable check passed. Exit 1 means a check failed. Exit 2 means the current instance matches none of that feature's checks.
@@ -76,7 +77,7 @@ HTTP checks call the server directly. They do not trust the bridge's copy of the
 
 Launch writes `artifacts/verify-codex-live/<run-id>/<sample>/`. A drive adds `<feature>.log`, screenshots, and text snapshots. `run` also writes `transcript.log` and `coverage.json` in the run directory. `delta.json` is the SSE body from the live-sample delta.
 
-Screenshots that this map asks for: `playground.png`, `drill.png`, `offline.png`, `offline-recovered.png`, `settings-error.png`, `settings.png`, `motion.png`, `delta-working.png`, `mixed.png`, `merged.png`, `active.png`, `empty.png`, `recent.png`.
+Screenshots that this map asks for: `playground.png`, `drill.png`, `offline.png`, `offline-recovered.png`, `settings-error.png`, `settings.png`, `motion.png`, `delta-working.png`, `mixed.png`, `merged.png`, `active.png`, `empty.png`, `recent.png`, `widget.png`, `charm.png`.
 
 ## Cleanup
 
@@ -101,7 +102,7 @@ node .cursor/skills/verify-codex-live/verify.mjs run
 
 These steps are part of this Linux drive and are not what a Mac build of the Tauri app does:
 
-- Vite serves the webview instead of the Tauri shell. The menu-bar tray, the absent Dock icon, and hide-on-blur are not driven.
+- Vite serves the webview instead of the Tauri shell. The menu-bar tray and the absent Dock icon are not driven. The widget drive checks the egg, the drag command, the charm, the saved record, and the panel policy bits. It does not put a window over a full-screen Mac app.
 - `bridge.mjs` subscribes and folds deltas in place of `app/src-tauri/src/feed.rs`. `feed.rs` has its own unit tests; this drive does not execute that file.
 - `fixtures-live` uses a fake `/proc` instead of a real `codex exec`.
 - Chrome is headless, via `/usr/bin/google-chrome`.

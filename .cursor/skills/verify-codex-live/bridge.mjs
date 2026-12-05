@@ -33,6 +33,40 @@ let epoch = 0;
 let quit = false;
 let retries = 0;
 
+// Stand-in for app/src-tauri/src/window.rs. Same fields, same default: expanded, unplaced, login on.
+const FRAMES = { expanded: { width: 480, height: 720 }, collapsed: { width: 56, height: 56 } };
+let placement = "expanded";
+/** @type {number | null} */
+let originX = null;
+/** @type {number | null} */
+let originY = null;
+let launchAtLogin = true;
+let drags = 0;
+/** @type {{ width: number, height: number }[]} */
+let fits = [];
+
+function windowSnapshot() {
+  const frame = FRAMES[placement] ?? FRAMES.expanded;
+  return {
+    placement,
+    x: originX,
+    y: originY,
+    launch_at_login: launchAtLogin,
+    width: frame.width,
+    height: frame.height,
+  };
+}
+
+// Stand-in for app/src-tauri/src/settings.rs. The shell id and an empty bot-to-character map.
+const DEFAULT_SHELL = "lemon-pop";
+let shellId = DEFAULT_SHELL;
+/** @type {Record<string, string>} */
+let characters = {};
+
+function settingsSnapshot() {
+  return { shell: shellId, characters };
+}
+
 /** @type {import("./domain.mjs").FeedSnapshot} */
 let snap = {
   server: servers[0],
@@ -243,7 +277,16 @@ createServer((req, res) => {
     return;
   }
   if (req.method === "GET" && url.pathname === "/health") {
-    send(res, 200, { ok: true, server: servers[0], status: snap.status, error: snap.error, quit, retries });
+    send(res, 200, {
+      ok: true,
+      server: servers[0],
+      status: snap.status,
+      error: snap.error,
+      quit,
+      retries,
+      window: { ...windowSnapshot(), drags, fits },
+      settings: settingsSnapshot(),
+    });
     return;
   }
   if (req.method === "GET" && url.pathname === "/feed") {
@@ -287,6 +330,27 @@ createServer((req, res) => {
           bump();
         }
         return send(res, 200, { result: recent });
+      }
+      if (cmd === "get_settings") return send(res, 200, { result: settingsSnapshot() });
+      if (cmd === "window_state") return send(res, 200, { result: windowSnapshot() });
+      if (cmd === "set_placement") {
+        const next = args.placement === "collapsed" ? "collapsed" : "expanded";
+        placement = next;
+        return send(res, 200, { result: windowSnapshot() });
+      }
+      if (cmd === "set_launch_at_login") {
+        launchAtLogin = Boolean(args.enabled);
+        return send(res, 200, { result: windowSnapshot() });
+      }
+      if (cmd === "drag_window") {
+        drags += 1;
+        return send(res, 200, { result: null });
+      }
+      if (cmd === "fit_window") {
+        const width = Number(args.width);
+        const height = Number(args.height);
+        fits.push({ width, height });
+        return send(res, 200, { result: null });
       }
       if (cmd === "set_servers") {
         try {

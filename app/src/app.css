@@ -7,17 +7,94 @@
 html,
 body {
   margin: 0;
-  background: var(--bg);
+  background: transparent !important;
+  height: auto;
+  min-height: 0;
 }
 body {
-  min-height: 100vh;
-  border: 1px solid var(--line);
+  border: 0;
   font-family: var(--fm);
   font-size: 11px;
   color: var(--txt);
   cursor: default;
   -webkit-user-select: none;
   user-select: none;
+  overflow: hidden;
+}
+#device {
+  width: fit-content;
+  height: fit-content;
+  background: transparent;
+}
+.shell,
+.charm {
+  width: var(--shell-w, 480px);
+  height: var(--shell-h, 720px);
+  background: transparent;
+}
+.shell { position: relative; }
+.egg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+.lcd {
+  position: absolute;
+  left: var(--lcd-x, 31px);
+  top: var(--lcd-y, 50px);
+  width: var(--lcd-w, 418px);
+  height: var(--lcd-h, 572px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-radius: 18px;
+  background: transparent;
+}
+.slot {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.shell-btn {
+  position: absolute;
+  pointer-events: auto;
+  border-radius: 14px;
+  background: var(--shell-button, #e7b888);
+  border: 3px solid var(--shell-stroke, #8a5a32);
+  color: var(--shell-button-ink, #4a2c12);
+  font: 8px var(--fp);
+  letter-spacing: 0.5px;
+}
+.shell-btn:hover { background: #f3c89a; }
+.charm {
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--shell-body, #f4d2a8);
+  box-shadow: inset 0 0 0 3px var(--shell-stroke, #8a5a32);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.charm[hidden],
+.shell[hidden] { display: none !important; }
+.charm-face { width: 32px; height: 32px; pointer-events: none; }
+.charm-badge {
+  position: absolute;
+  top: 4px;
+  right: 2px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: #ff3b3b;
+  color: #fff;
+  font: 600 9px/16px var(--fm);
+  text-align: center;
+  pointer-events: none;
 }
 body.paused *,
 body.paused *::before,

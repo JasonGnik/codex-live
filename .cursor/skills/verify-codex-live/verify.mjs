@@ -586,7 +586,7 @@ async function runAll() {
     ["binary", "fixtures-live", ["feed", "active"]],
     ["binary", "stale", ["active"]],
     ["binary", "mixed", ["providers"]],
-    ["mock", "demo", ["feed", "playground", "drill-in", "settings", "motion", "active"]],
+    ["mock", "demo", ["feed", "playground", "drill-in", "settings", "motion", "active", "widget"]],
     ["mock", "merged", ["servers"]],
     ["mock", "down", ["offline"]],
   ];
@@ -1252,6 +1252,175 @@ async function checkActiveRecent(ctx) {
   return "default hides Music Makers; show recent reveals the last 24h";
 }
 
+async function windowHealth(instance) {
+  const got = await getJson(`${instance.bridgeUrl}/health`);
+  if (!got.body?.window) throw new Error(`bridge health has no window: ${got.text}`);
+  return got.body.window;
+}
+
+async function waitWindow(instance, pred) {
+  const start = Date.now();
+  let last = null;
+  while (Date.now() - start < 5000) {
+    last = await windowHealth(instance);
+    if (pred(last)) return last;
+    await sleep(50);
+  }
+  throw new Error(`window state stayed ${JSON.stringify(last)}`);
+}
+
+function cargoLib(filter) {
+  const result = spawnSync(
+    "cargo",
+    ["+stable", "test", "--manifest-path", "app/src-tauri/Cargo.toml", "--lib", filter, "--", "--test-threads=8"],
+    { cwd: REPO, encoding: "utf8", env: { ...process.env, CARGO_TERM_COLOR: "never" } },
+  );
+  const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+  if (result.status !== 0) throw new Error(output.slice(-2500));
+  const summary = output.match(/test result: ok\. \d+ passed/)?.[0];
+  if (!summary) throw new Error(output.slice(-800));
+  return summary;
+}
+
+async function checkWidgetOpen(ctx) {
+  cargoLib("settings_roundtrip");
+  await ctx.page.locator("#shell").waitFor({ timeout: 15000 });
+  const shellId = await ctx.page.locator("#shell").getAttribute("data-shell");
+  if (shellId !== "lemon-pop") throw new Error(`shell ${shellId}`);
+  const health = await getJson(`${ctx.instance.bridgeUrl}/health`);
+  const settings = health.body?.settings;
+  if (settings?.shell !== "lemon-pop" || JSON.stringify(settings?.characters) !== "{}") {
+    throw new Error(`settings ${JSON.stringify(settings)}`);
+  }
+  const paused = await ctx.page.locator("body").evaluate((el) => el.classList.contains("paused"));
+  if (paused) throw new Error("widget is paused, as if it were hidden");
+  if ((await ctx.page.locator("#shell").getAttribute("hidden")) !== null) throw new Error("egg is hidden");
+  if ((await ctx.page.locator("body").getAttribute("data-placement")) !== "expanded") throw new Error("placement is not expanded");
+  const win = await windowHealth(ctx.instance);
+  if (win.placement !== "expanded" || win.launch_at_login !== true) throw new Error(JSON.stringify(win));
+  await ctx.page.locator(".topbar").waitFor({ timeout: 15000 });
+  return "egg visible on load; launch at login on";
+}
+
+async function checkWidgetDrag(ctx) {
+  const shell = ctx.page.locator("#shell");
+  if ((await shell.getAttribute("data-tauri-drag-region")) !== "deep") throw new Error("egg is not a drag region");
+  if ((await ctx.page.locator("[data-act=collapse]").getAttribute("data-tauri-drag-region")) !== "false") {
+    throw new Error("MIN is inside the drag region");
+  }
+  const box = await shell.boundingBox();
+  if (!box) throw new Error("egg has no box");
+  const before = (await windowHealth(ctx.instance)).drags;
+  await ctx.page.mouse.click(box.x + 8, box.y + 8);
+  const dragged = await waitWindow(ctx.instance, (win) => win.drags === before + 1);
+  await ctx.page.locator("[data-nav=settings]").click();
+  await sleep(200);
+  if ((await windowHealth(ctx.instance)).drags !== dragged.drags) throw new Error("the gear started a drag");
+  await ctx.page.keyboard.press("Escape");
+  await ctx.page.locator(".cell").first().click();
+  await ctx.page.locator("[data-nav=main]").waitFor({ timeout: 15000 });
+  await sleep(200);
+  if ((await windowHealth(ctx.instance)).drags !== dragged.drags) throw new Error("a bot cell started a drag");
+  await ctx.page.keyboard.press("Escape");
+  await ctx.page.locator(".pname").first().waitFor({ timeout: 15000 });
+  return "egg corner drags; gear and bot cell do not";
+}
+
+async function checkWidgetCharm(ctx) {
+  await ctx.page.locator("[data-act=collapse]").click();
+  const charm = ctx.page.locator("[data-shell=charm]");
+  await charm.waitFor({ timeout: 15000 });
+  const box = await charm.boundingBox();
+  if (!box || Math.round(box.width) !== 56 || Math.round(box.height) !== 56) {
+    throw new Error(`charm box ${box ? `${box.width}x${box.height}` : "missing"}`);
+  }
+  if ((await ctx.page.locator("#shell").getAttribute("hidden")) === null) throw new Error("egg is still showing");
+  const badge = (await ctx.page.locator("[data-badge]").innerText()).trim();
+  if (!/^[1-9]\d*$/.test(badge)) throw new Error(`badge ${JSON.stringify(badge)}`);
+  await ctx.page.locator("#charm .spr").waitFor({ timeout: 15000 });
+  const win = await windowHealth(ctx.instance);
+  if (win.placement !== "collapsed" || win.width !== 56 || win.height !== 56) throw new Error(JSON.stringify(win));
+  await charm.screenshot({ path: path.join(ctx.evidence, "charm.png") });
+  const before = win.drags;
+  await ctx.page.mouse.move(box.x + 16, box.y + 16);
+  await ctx.page.mouse.down();
+  await ctx.page.mouse.move(box.x + 36, box.y + 24);
+  await ctx.page.mouse.up();
+  const dragged = await waitWindow(ctx.instance, (state) => state.drags === before + 1);
+  if (dragged.placement !== "collapsed") throw new Error("dragging the charm expanded it");
+  await charm.click();
+  await ctx.page.locator("#shell:not([hidden])").waitFor({ timeout: 15000 });
+  await ctx.page.locator(".topbar").waitFor({ timeout: 15000 });
+  return `charm 56px, badge ${badge}, drag kept it collapsed`;
+}
+
+async function checkWidgetPosition(ctx) {
+  const summary = cargoLib("chrome_roundtrip");
+  await ctx.page.locator("[data-act=collapse]").click();
+  await ctx.page.locator("[data-shell=charm]").waitFor({ timeout: 15000 });
+  await ctx.page.reload({ waitUntil: "domcontentloaded" });
+  await ctx.page.locator("[data-shell=charm]").waitFor({ timeout: 15000 });
+  const win = await windowHealth(ctx.instance);
+  if (win.placement !== "collapsed" || win.width !== 56) throw new Error(JSON.stringify(win));
+  await ctx.page.locator("[data-shell=charm]").click();
+  await ctx.page.locator(".topbar").waitFor({ timeout: 15000 });
+  if ((await windowHealth(ctx.instance)).placement !== "expanded") throw new Error("charm click did not expand");
+  return `${summary}; charm survived reload`;
+}
+
+async function checkWidgetSpaces() {
+  const summary = cargoLib("fullscreen_policy");
+  return summary;
+}
+
+async function checkWidgetShape(ctx) {
+  const paint = await ctx.page.evaluate(() => {
+    const body = getComputedStyle(document.body);
+    const shell = getComputedStyle(document.querySelector(".shell"));
+    const path = document.querySelector(".egg path");
+    const screen = document.querySelector(".egg-screen");
+    return {
+      body: body.backgroundColor,
+      border: body.borderTopWidth,
+      shell: shell.backgroundColor,
+      corner: !path.isPointInFill(new DOMPoint(2, 2)),
+      middle: path.isPointInFill(new DOMPoint(240, 360)),
+      fill: screen.getAttribute("fill"),
+    };
+  });
+  if (paint.body !== "rgba(0, 0, 0, 0)") throw new Error(`body background ${paint.body}`);
+  if (paint.shell !== "rgba(0, 0, 0, 0)") throw new Error(`shell background ${paint.shell}`);
+  if (paint.border !== "0px") throw new Error(`body border ${paint.border}`);
+  if (!paint.corner || !paint.middle) throw new Error(`egg fill corner=${paint.corner} middle=${paint.middle}`);
+  if (!paint.fill || paint.fill === "none" || paint.fill === "transparent") throw new Error(`lcd fill ${paint.fill}`);
+  const box = await ctx.page.locator("#shell").boundingBox();
+  if (!box || Math.round(box.width) !== 480 || Math.round(box.height) !== 720) {
+    throw new Error(`shell box ${box ? `${box.width}x${box.height}` : "missing"}`);
+  }
+  const win = await waitWindow(ctx.instance, (state) => state.fits.some((fit) => Math.round(fit.width) === 480 && Math.round(fit.height) === 720));
+  await ctx.page.locator("#shell").screenshot({ path: path.join(ctx.evidence, "widget.png") });
+  return `transparent egg ${Math.round(box.width)}x${Math.round(box.height)}, lcd ${paint.fill}`;
+}
+
+async function checkWidgetLogin(ctx) {
+  await ctx.page.locator("[data-nav=settings]").click();
+  const button = ctx.page.locator("[data-act=login]");
+  await button.waitFor({ timeout: 15000 });
+  if ((await button.getAttribute("aria-pressed")) !== "true") throw new Error("launch at login starts off");
+  await button.click();
+  await ctx.page.waitForFunction(() => document.querySelector("[data-act=login]")?.getAttribute("aria-pressed") === "false");
+  if ((await windowHealth(ctx.instance)).launch_at_login !== false) throw new Error("bridge still launches at login");
+  await ctx.page.reload({ waitUntil: "domcontentloaded" });
+  await ctx.page.locator(".topbar").waitFor({ timeout: 15000 });
+  await ctx.page.locator("[data-nav=settings]").click();
+  await ctx.page.waitForFunction(() => document.querySelector("[data-act=login]")?.getAttribute("aria-pressed") === "false");
+  await ctx.page.locator("[data-act=login]").click();
+  await ctx.page.waitForFunction(() => document.querySelector("[data-act=login]")?.getAttribute("aria-pressed") === "true");
+  await ctx.page.keyboard.press("Escape");
+  await ctx.page.locator(".pname").first().waitFor({ timeout: 15000 });
+  return "launch at login survived reload, then turned back on";
+}
+
 const notDown = (instance) => instance.sample !== "down";
 const codexSample = (instance) => ["demo", "fixtures", "fixtures-live"].includes(instance.sample);
 const demo = (instance) => instance.sample === "demo";
@@ -1299,13 +1468,20 @@ const CHECKS = [
   { feature: "active", id: "active-only", when: "--server binary --sample fixtures-live", applies: live, browser: "page", run: checkActiveOnly },
   { feature: "active", id: "active-empty", when: "--server binary --sample stale", applies: staleSample, browser: "page", run: checkActiveEmpty },
   { feature: "active", id: "active-recent", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkActiveRecent },
+  { feature: "widget", id: "widget-open", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetOpen },
+  { feature: "widget", id: "widget-shape", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetShape },
+  { feature: "widget", id: "widget-drag", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetDrag },
+  { feature: "widget", id: "widget-charm", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetCharm },
+  { feature: "widget", id: "widget-login", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetLogin },
+  { feature: "widget", id: "widget-position", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkWidgetPosition },
+  { feature: "widget", id: "widget-spaces", when: "--server mock --sample demo", applies: demo, browser: null, run: checkWidgetSpaces },
 ];
 
 const USAGE = `usage:
   node .cursor/skills/verify-codex-live/verify.mjs map
   node .cursor/skills/verify-codex-live/verify.mjs launch --server mock|binary --sample demo|down|merged|fixtures|fixtures-live|stale|mixed
   node .cursor/skills/verify-codex-live/verify.mjs doctor
-  node .cursor/skills/verify-codex-live/verify.mjs drive feed|playground|drill-in|offline|settings|motion|providers|servers|builds|active
+  node .cursor/skills/verify-codex-live/verify.mjs drive feed|playground|drill-in|offline|settings|motion|providers|servers|builds|active|widget
   node .cursor/skills/verify-codex-live/verify.mjs cleanup
   node .cursor/skills/verify-codex-live/verify.mjs run`;
 

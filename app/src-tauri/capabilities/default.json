@@ -3,5 +3,8 @@
   "identifier": "default",
   "description": "Main window: listen to feed events and call the app's own commands.",
   "windows": ["main"],
-  "permissions": ["core:event:default"]
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-start-dragging"
+  ]
 }
