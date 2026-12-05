@@ -12,9 +12,9 @@
 //! snapshot. A single task rebuilds that snapshot; every stream observes it.
 
 use crate::config::{Config, Overrides};
-use crate::naming::BotMap;
 use crate::events::{ChangeTracker, FeedEvent};
 use crate::host::{self, EVENTS_CONNECTIONS};
+use crate::naming::BotMap;
 use crate::source::SessionSource;
 use crate::summary::{build_summary, restrict_active};
 use axum::extract::{Query, Request, State};

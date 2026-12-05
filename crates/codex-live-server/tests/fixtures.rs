@@ -47,7 +47,11 @@ fn request() -> SnapshotRequest {
 
 fn summarize(src: CodexSource) -> Summary {
     let sources: Vec<Box<dyn SessionSource>> = vec![Box::new(src)];
-    build_summary(&sources, &request(), &codex_live_server::naming::BotMap::defaults())
+    build_summary(
+        &sources,
+        &request(),
+        &codex_live_server::naming::BotMap::defaults(),
+    )
 }
 
 /// Empty proc dir: process scan "works" but finds nothing (a box with no codex running).

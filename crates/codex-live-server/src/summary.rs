@@ -86,9 +86,9 @@ pub fn restrict_active(mut summary: Summary, now_ms: i64, window_ms: i64) -> Sum
     summary
         .processes
         .retain(|process| pids.contains(&process.pid));
-    summary.agents.retain(|agent| {
-        !agent.id.starts_with("cloud:hub:") || !agent.children.is_empty()
-    });
+    summary
+        .agents
+        .retain(|agent| !agent.id.starts_with("cloud:hub:") || !agent.children.is_empty());
     summary
 }
 
@@ -171,7 +171,9 @@ fn attach_cloud_project(
     } else {
         format!("{CLOUD_HUB_PREFIX}{slug}")
     };
-    let merge_into_local = rest.iter().any(|a| a.id == hub_id && a.source != SessionOrigin::Cloud);
+    let merge_into_local = rest
+        .iter()
+        .any(|a| a.id == hub_id && a.source != SessionOrigin::Cloud);
 
     let mut child_ids = Vec::new();
     for mut member in members {
@@ -283,10 +285,7 @@ fn cloud_lead_fields(children: &[&Agent], now_ms: i64) -> CloudRollup {
             );
             (line.clone(), line)
         } else {
-            (
-                lead.plain_activity.clone(),
-                lead.current_activity.clone(),
-            )
+            (lead.plain_activity.clone(), lead.current_activity.clone())
         };
         let state = lead.state;
         let status = lead.status.clone();
@@ -584,8 +583,15 @@ mod tests {
         ));
         fold_cloud_groups(&mut agents, &req, &bots);
         let (_, bot_rows) = fill_counts(&agents, 0);
-        let grokagatchi: Vec<_> = bot_rows.iter().filter(|row| row.bot == "Grokagatchi").collect();
-        assert_eq!(grokagatchi.len(), 1, "expected a single Grokagatchi bot row");
+        let grokagatchi: Vec<_> = bot_rows
+            .iter()
+            .filter(|row| row.bot == "Grokagatchi")
+            .collect();
+        assert_eq!(
+            grokagatchi.len(),
+            1,
+            "expected a single Grokagatchi bot row"
+        );
         assert_eq!(grokagatchi[0].agents, 14, "hub plus thirteen sub-agents");
         let hub = agents
             .iter()
@@ -603,10 +609,9 @@ mod tests {
             .filter(|agent| agent.parent_id.as_deref() == Some("cloud:hub:grokagatchi"))
             .collect();
         assert_eq!(subs.len(), 13);
-        assert!(
-            subs.iter()
-                .all(|agent| agent.worktree.as_deref() == Some("Grok Build"))
-        );
+        assert!(subs
+            .iter()
+            .all(|agent| agent.worktree.as_deref() == Some("Grok Build")));
     }
 
     #[test]
@@ -682,19 +687,13 @@ mod tests {
         let tops: Vec<_> = agents.iter().filter(|a| a.parent_id.is_none()).collect();
         assert_eq!(tops.len(), 1, "one top-level Grokagatchi row");
         assert_eq!(tops[0].id, "grok:session-local");
-        assert!(
-            tops[0]
-                .children
-                .iter()
-                .any(|id| id == "grok:bc-merge")
-        );
-        assert!(
-            agents
-                .iter()
-                .all(|a| a.id.starts_with("cloud:hub:") == false)
-        );
+        assert!(tops[0].children.iter().any(|id| id == "grok:bc-merge"));
+        assert!(agents
+            .iter()
+            .all(|a| a.id.starts_with("cloud:hub:") == false));
     }
 
+    #[test]
     fn cloud_hub_done_shows_ago_not_oldest_start() {
         let bots = BotMap::defaults();
         let finished_at = 1_799_999_000_000_i64;

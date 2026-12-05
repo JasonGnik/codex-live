@@ -617,9 +617,7 @@ impl GrokCloudSource {
                         if state.points.is_empty() {
                             if let Some(pull) = repo.pull_commits_url(&self.github_base) {
                                 if let cloud_http::GetResponse {
-                                    status: 200,
-                                    body,
-                                    ..
+                                    status: 200, body, ..
                                 } = self.github.get(&pull, self.github_token.as_deref())
                                 {
                                     if let Ok(value) = serde_json::from_str::<Value>(&body) {
@@ -1274,7 +1272,9 @@ fn terminal_subjects_locked(
     if subjects.get(run_id).is_some_and(|rows| !rows.is_empty()) {
         return true;
     }
-    sweeps.get(run_id).is_some_and(|at| now.saturating_sub(*at) < SUBJECT_SWEEP_LOCK_MS)
+    sweeps
+        .get(run_id)
+        .is_some_and(|at| now.saturating_sub(*at) < SUBJECT_SWEEP_LOCK_MS)
 }
 
 fn best_git_branch(v: &Value) -> (Option<String>, Option<String>, Option<String>) {
@@ -1588,7 +1588,12 @@ mod tests {
         assert!(terminal_subjects_locked(&subjects, &sweeps, "run", NOW));
         let mut subjects = HashMap::new();
         subjects.insert("run".into(), vec!["Reduce every shell command".into()]);
-        assert!(terminal_subjects_locked(&subjects, &HashMap::new(), "run", NOW));
+        assert!(terminal_subjects_locked(
+            &subjects,
+            &HashMap::new(),
+            "run",
+            NOW
+        ));
     }
 
     #[test]
@@ -1640,7 +1645,9 @@ mod tests {
         assert_eq!(live_row.text, "src/app.ts");
         assert!(working.recent_log.iter().any(|line| {
             line.kind == LogKind::Finish
-                && line.text.starts_with("Finished · no code changes · Finished in 14 min")
+                && line
+                    .text
+                    .starts_with("Finished · no code changes · Finished in 14 min")
         }));
         assert_eq!(working.tokens.cached_input, 42600);
         assert_eq!(working.tokens.output, 3110);
@@ -1665,9 +1672,9 @@ mod tests {
         assert_eq!(done.recent_log.len(), 1, "one row for the finished run");
         let done_row = done.recent_log.last().unwrap();
         assert_eq!(done_row.kind, LogKind::Finish);
-        assert!(
-            done_row.text.starts_with("Finished · Check the cloud run clock on the device.")
-        );
+        assert!(done_row
+            .text
+            .starts_with("Finished · Check the cloud run clock on the device."));
         assert!(done_row.text.contains("Finished in 14 min"));
         assert_eq!(
             done.goal.as_deref(),
@@ -2143,8 +2150,7 @@ mod tests {
             .unwrap();
         assert!(
             feed.recent_log.iter().any(|line| {
-                line.kind == LogKind::Finish
-                    && line.text.starts_with("Finished · no code changes")
+                line.kind == LogKind::Finish && line.text.starts_with("Finished · no code changes")
             }),
             "feed branch had no commits in the window"
         );
