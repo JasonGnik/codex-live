@@ -353,7 +353,11 @@ async fn sse_only_sends_on_change(query: &str, change_event: &str) -> String {
     text.push_str(&serde_json::json!({"timestamp": "2026-12-04T21:49:58.000Z", "type": "response_item",
         "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\":[\"cargo\",\"test\"]}", "call_id": "c9"}}).to_string());
     text.push('\n');
-    fs::write(&rollout, text).unwrap();
+    // Replace the rollout in one step. A truncate-then-write can be observed mid-update
+    // and emit a second summary before the new line is complete.
+    let tmp = sessions.path().join(format!(".{PARENT}.rollout.tmp"));
+    fs::write(&tmp, text).unwrap();
+    fs::rename(&tmp, &rollout).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -424,7 +428,10 @@ fn committed_samples_are_current() {
             fs::write(&path, &generated).unwrap();
             continue;
         }
-        let committed = fs::read_to_string(&path).unwrap_or_default();
+        // Git may check the sample out with CRLF on Windows. The bytes on disk in git are LF.
+        let committed = fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
         assert_eq!(
             committed, generated,
             "{rel} is stale; run `UPDATE_SAMPLES=1 cargo test`"
