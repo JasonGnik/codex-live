@@ -1,6 +1,6 @@
 # Set up Grokagatchi
 
-You are an agent setting up Grokagatchi on the computer where this person's coding agents already run. Do the steps below yourself. Ask the human only for the one Tailscale login. When you finish, send them the messages in [What to send the human](#what-to-send-the-human).
+You are an agent setting up Grokagatchi on the computer where this person's coding agents already run. Do the server steps below yourself. Most people do not have Tailscale on their laptop yet, so you also walk them through that. The words to send are in [Relay to the user](#relay-to-the-user). There is no relay service and no pairing service. The laptop reaches the server only over Tailscale.
 
 The server is `codex-live-server`. It is read-only. It binds `127.0.0.1:8787` and never writes a session. The desktop app is Grokagatchi. It runs on the human's own Mac, Windows, or Linux machine and talks to this server over the tailnet.
 
@@ -43,12 +43,16 @@ tunnel=needs_login
 RELAY_TO_HUMAN login_url https://login.tailscale.com/a/...
 ```
 
-or, when this machine was already logged in:
+or, when this machine is logged in:
 
 ```
 tunnel=online
+account=<login name>
+tailnet=<tailnet name>
 RELAY_TO_HUMAN tailnet_url https://<host>.<tailnet>.ts.net
 ```
+
+`account=` is the Tailscale login name for this server. `tailnet=` is the tailnet name. Neither line is a key. Compare them with the account in the Tailscale menu on the laptop. `bash scripts/status.sh` prints the same lines.
 
 5. If you got a `login_url`, send it to the human and wait. They open it once in a browser. Then run:
 
@@ -58,7 +62,7 @@ bash scripts/status.sh
 
 Repeat until `tunnel=online` and a `tailnet_url` line is present. Give the human a minute after they say they finished. The watchdog applies serve within about 15 seconds of the node coming online. If `tunnel=online` and there is still no `tailnet_url`, run `bash scripts/install-server.sh` once more and read stdout again.
 
-6. Send the human the tailnet URL, the app download, and the unsigned-app note. The app URL is not printed by the script. It is in the next section. You always send it.
+6. Send the human the message in [Relay to the user](#relay-to-the-user). The app download is not printed by the script. You always include it.
 
 Useful flags, all optional:
 
@@ -68,21 +72,45 @@ Useful flags, all optional:
 | `--bind 127.0.0.1:PORT` | Loopback port. Anything except `127.0.0.1` is refused. |
 | `--state-dir DIR` | State directory. Default `~/.grokagatchi`. |
 | `--version vX.Y.Z` | Download that tag instead of the latest release. |
+| `--force-reauth` | Run `tailscale up --force-reauth` on this userspace daemon even when the node is already logged in, and print a new login URL. Use it when the server is on a different account than the laptop. |
 
 `scripts/status.sh` only reads. `scripts/uninstall.sh` stops the processes and deletes `~/.grokagatchi`. It does not delete `~/.codex` or the repo. Running uninstall twice is fine.
 
-## What to send the human
+## Relay to the user
 
-Send only these, in this order, and only the ones that apply.
+Send the following in plain words. Fill in the login URL, the tailnet URL, and the `account=` and `tailnet=` lines from `bash scripts/status.sh`. If the server is not logged in yet, send the first three parts as soon as you have `RELAY_TO_HUMAN login_url`, then send the fourth part when `tunnel=online` and you have `RELAY_TO_HUMAN tailnet_url`. Leave out the "server is logged in as" sentence until `account=` is present, then run `scripts/status.sh` and include it so they can check the menu. Do not send `http://127.0.0.1:8787` as the URL to paste. The app is on another computer.
 
-1. If stdout has `RELAY_TO_HUMAN login_url`, send: `Open this once to connect the private tunnel: <url>`
-2. When you have `RELAY_TO_HUMAN tailnet_url`, send: `Paste this server URL into Grokagatchi: <url>`
-3. Always send: `Download the app from https://github.com/JasonGnik/grokagatchi/releases/latest (macOS .dmg, Windows .msi or .exe, Linux .AppImage or .deb).`
-4. If they use a Mac, always send: `macOS will refuse an unsigned app from the internet until you right-click it, choose Open, then Open again, or run: xattr -dr com.apple.quarantine "/Applications/Grokagatchi.app"`
+---
 
-Do not send the loopback URL as the server to paste into the app. The app is on another computer. The tailnet URL is the one that works from there.
+Install Tailscale on the laptop where you will use Grokagatchi. Download it from the official page for that computer:
 
-On the Settings page of the app, the server list is one URL per line. Paste the `https://...ts.net` URL there.
+- Mac: https://tailscale.com/download/macos
+- Windows: https://tailscale.com/download/windows
+- Linux: https://tailscale.com/download/linux
+
+Sign in.
+
+Open this one-time link so the server joins your tailnet: `<login_url>`
+
+Use the same Tailscale account you just signed the laptop into. People often have more than one Google or GitHub account, and each one is its own tailnet. Open the Tailscale menu on the laptop and read the account shown there. It has to match the server. The server is logged in as `<account>` on the tailnet `<tailnet>`.
+
+If those names differ, the app cannot see the server. Either share the server into the laptop's tailnet, or I will sign the server in again.
+
+Node sharing keeps the server on its current account and lets your laptop see that one machine. From the tailnet that owns the server, open https://login.tailscale.com/admin/machines , choose the server, and share it with the tailnet your laptop is on. Tailscale's description is https://tailscale.com/docs/features/sharing .
+
+Or tell me to sign the server in again. I will run `tailscale up --force-reauth` and send you a new link. Open that link while the Tailscale menu shows the account you want.
+
+Download the Grokagatchi app from https://github.com/JasonGnik/grokagatchi/releases/latest (Mac .dmg, Windows .msi or .exe, Linux .AppImage or .deb).
+
+On a Mac, the app is unsigned. Right-click it, choose Open, then Open again. Or run: `xattr -dr com.apple.quarantine "/Applications/Grokagatchi.app"`
+
+Open the app, go to Settings, then Advanced. Paste this URL into Server URL, press Save, then press Test:
+
+`<tailnet_url>`
+
+---
+
+When they ask you to sign the server in again, run `bash scripts/install-server.sh --force-reauth` and send the new `login_url`. That flag is `tailscale up --force-reauth` against the userspace daemon this script installed. Do not invoke a system `tailscale` binary, and do not pass an auth key.
 
 ## Verify
 
@@ -112,9 +140,17 @@ The server is started with `CODEX_HOME=$HOME/.codex`, `WORKSPACE=/workspace`, an
 Run `bash scripts/install-server.sh` again.
 
 - If the home directory survived, Tailscale state is still there. A logged-in node comes back without a new login URL, and the script does not restart a server that is already healthy.
-- If the home directory is new, the script installs everything again and prints a new login URL. Send that to the human. One login is still the only thing they do.
+- If the home directory is new, the script installs everything again and prints a new login URL. Send that URL. They open it with the same Tailscale account as the laptop.
 
 ## Troubleshooting
+
+### Connecting forever
+
+The app stays on "Connecting" after they press Test. Check these three, in order.
+
+1. Tailscale is off on the laptop. They turn it on. The menu should say Connected. Then they press Test again.
+2. The laptop is a different account than the server. Compare the Tailscale menu with `account=` and `tailnet=` from `bash scripts/status.sh`. If they differ, share the node, or run `bash scripts/install-server.sh --force-reauth` and send the new login URL. They open it with the account shown in the laptop's Tailscale menu.
+3. The server is offline after the machine slept. The watchdog restarts tailscaled when that stays true. Wait about half a minute, then run `bash scripts/status.sh`. The next section is the same case in more detail.
 
 ### Offline after sleep
 
@@ -150,4 +186,4 @@ tailscale up --hostname=<name>
 tailscale serve --bg http://127.0.0.1:8787
 ```
 
-`tailscale up` runs only when the node is not already logged in. An existing login URL is printed again and not replaced. `serve --bg` runs only when serve is not already pointed at this port.
+`tailscale up` runs only when the node is not already logged in. An existing login URL is printed again and not replaced. `--force-reauth` is the exception: it runs `tailscale up --force-reauth` even when the node is already logged in, so the human can put the server on the laptop's account. `serve --bg` runs only when serve is not already pointed at this port.

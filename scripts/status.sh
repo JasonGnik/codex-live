@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Read-only status of the installed server and its tailnet serve.
 # Prints the same lines as a finished install-server.sh, including
-# RELAY_TO_HUMAN when a login URL or a tailnet URL is available.
+# account= and tailnet= (the login name and tailnet name, never keys)
+# and RELAY_TO_HUMAN when a login URL or a tailnet URL is available.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")" && pwd)

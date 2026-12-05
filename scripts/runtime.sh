@@ -191,17 +191,36 @@ copy_if_changed() {
   chmod 755 "$dest"
 }
 
-read_tailscale() {
-  local raw parsed
-  require_python
-  [[ -n ${TAILSCALE_BIN:-} && -x $TAILSCALE_BIN ]] || return 1
-  if command -v timeout >/dev/null 2>&1; then
-    raw=$(timeout 5 "$TAILSCALE_BIN" --socket="$TS_SOCKET" status --json 2>/dev/null) || return 1
-  else
-    raw=$("$TAILSCALE_BIN" --socket="$TS_SOCKET" status --json 2>/dev/null) || return 1
-  fi
-  parsed=$(printf '%s' "$raw" | python3 -c '
-import json, sys
+# Six lines from one Tailscale status document: backend, online, dns, auth,
+# account (User LoginName for this node), tailnet (CurrentTailnet Name).
+# Login names and tailnet names only. Keys and other fields are dropped.
+parse_tailscale_status() {
+  python3 -c '
+import json, re, sys
+NAME = re.compile(r"^[A-Za-z0-9._+@-]{1,200}$")
+
+def clean(value):
+    text = str(value or "").strip()
+    if not NAME.fullmatch(text):
+        return ""
+    lowered = text.lower()
+    if "tskey" in lowered or "nodekey" in lowered:
+        return ""
+    return text
+
+def profile_for(users, uid):
+    if not isinstance(users, dict):
+        return {}
+    if uid is not None:
+        found = users.get(str(uid))
+        if isinstance(found, dict):
+            return found
+    if len(users) == 1:
+        only = next(iter(users.values()))
+        if isinstance(only, dict):
+            return only
+    return {}
+
 d = json.load(sys.stdin)
 self = d.get("Self") or {}
 dns = str(self.get("DNSName") or "").rstrip(".")
@@ -211,15 +230,41 @@ if not auth.startswith("https://login.tailscale.com/"):
     auth = ""
 if dns and not dns.endswith(".ts.net"):
     dns = ""
+profile = profile_for(d.get("User") or {}, self.get("UserID"))
+account = clean(profile.get("LoginName"))
+current = d.get("CurrentTailnet") or {}
+tailnet = clean(current.get("Name")) if isinstance(current, dict) else ""
 sys.stdout.write(str(d.get("BackendState") or "") + "\n")
 sys.stdout.write(online + "\n")
 sys.stdout.write(dns + "\n")
 sys.stdout.write(auth + "\n")
-') || return 1
+sys.stdout.write(account + "\n")
+sys.stdout.write(tailnet + "\n")
+'
+}
+
+read_tailscale() {
+  local raw parsed
+  TS_BACKEND=""
+  TS_ONLINE=""
+  TS_DNS=""
+  TS_AUTH=""
+  TS_ACCOUNT=""
+  TS_TAILNET=""
+  require_python
+  [[ -n ${TAILSCALE_BIN:-} && -x $TAILSCALE_BIN ]] || return 1
+  if command -v timeout >/dev/null 2>&1; then
+    raw=$(timeout 5 "$TAILSCALE_BIN" --socket="$TS_SOCKET" status --json 2>/dev/null) || return 1
+  else
+    raw=$("$TAILSCALE_BIN" --socket="$TS_SOCKET" status --json 2>/dev/null) || return 1
+  fi
+  parsed=$(printf '%s' "$raw" | parse_tailscale_status) || return 1
   TS_BACKEND=$(printf '%s\n' "$parsed" | sed -n '1p')
   TS_ONLINE=$(printf '%s\n' "$parsed" | sed -n '2p')
   TS_DNS=$(printf '%s\n' "$parsed" | sed -n '3p')
   TS_AUTH=$(printf '%s\n' "$parsed" | sed -n '4p')
+  TS_ACCOUNT=$(printf '%s\n' "$parsed" | sed -n '5p')
+  TS_TAILNET=$(printf '%s\n' "$parsed" | sed -n '6p')
 }
 
 serve_points_at() {
@@ -300,6 +345,12 @@ print_status() {
     printf 'tunnel=down\n'
     [[ $health == ok ]]
     return
+  fi
+  if [[ -n $TS_ACCOUNT ]]; then
+    printf 'account=%s\n' "$TS_ACCOUNT"
+  fi
+  if [[ -n $TS_TAILNET ]]; then
+    printf 'tailnet=%s\n' "$TS_TAILNET"
   fi
   case $TS_BACKEND in
     Running)

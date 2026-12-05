@@ -18,6 +18,8 @@
 #                            with --no-tunnel)
 #   ensure tailscaled        userspace networking, same state file
 #   ensure login             Running -> do not call `tailscale up`
+#                            --force-reauth -> `tailscale up --force-reauth`
+#                            even when already Running, then relay the new URL
 #                            NeedsLogin with a URL already -> relay that URL
 #                            otherwise `tailscale up` once, then relay the URL
 #   ensure serve             only when Running and Online, and only when
@@ -30,6 +32,7 @@
 # node is waiting for the human to open the login URL.
 #
 # stdout is status lines plus, when they exist:
+#   account=<login name>          tailnet=<tailnet name>
 #   RELAY_TO_HUMAN login_url <https://login.tailscale.com/...>
 #   RELAY_TO_HUMAN tailnet_url <https://host.tailnet.ts.net>
 # Progress goes to stderr. This script never reads credential files.
@@ -56,8 +59,10 @@ usage: scripts/install-server.sh [options]
   --release-base URL
                     directory URL that contains the release asset
   --update          replace the binaries even when they already run
+  --force-reauth    sign in to Tailscale again even when already logged in
 
 A second run with the same options is a no-op when the server is healthy.
+--force-reauth is the exception: it asks Tailscale for a new login URL.
 EOF
 }
 
@@ -65,6 +70,7 @@ BIND="${GROKAGATCHI_BIND:-${BIND:-127.0.0.1:8787}}"
 HOSTNAME="${GROKAGATCHI_HOSTNAME:-grokagatchi}"
 TUNNEL=1
 UPDATE=0
+FORCE_REAUTH=0
 VERSION="${GROKAGATCHI_VERSION:-latest}"
 RELEASE_BASE="${GROKAGATCHI_RELEASE_BASE:-}"
 WORKSPACE="${WORKSPACE:-/workspace}"
@@ -79,6 +85,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-tunnel) TUNNEL=0; TUNNEL_SET=1; shift ;;
     --update) UPDATE=1; shift ;;
+    --force-reauth) FORCE_REAUTH=1; shift ;;
     --hostname)
       [[ $# -ge 2 ]] || die "--hostname needs a name"
       HOSTNAME=$2
@@ -345,35 +352,50 @@ login_url_from_file() {
   printf '%s' "${found%%$'\n'*}"
 }
 
+tailscale_up() {
+  local up_log extra=()
+  if [[ $FORCE_REAUTH -eq 1 ]]; then
+    extra+=(--force-reauth)
+  fi
+  up_log=$(mktemp)
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 20 "$TAILSCALE_BIN" --socket="$TS_SOCKET" up \
+      --hostname="$HOSTNAME" \
+      --timeout=15s \
+      --accept-dns=false \
+      "${extra[@]}" >"$up_log" 2>&1 || true
+  else
+    "$TAILSCALE_BIN" --socket="$TS_SOCKET" up \
+      --hostname="$HOSTNAME" \
+      --timeout=15s \
+      --accept-dns=false \
+      "${extra[@]}" >"$up_log" 2>&1 || true
+  fi
+  if ! read_tailscale; then
+    rm -f "$up_log"
+    die "tailscaled stopped during login"
+  fi
+  if [[ -z $TS_AUTH ]]; then
+    TS_AUTH=$(login_url_from_file "$up_log")
+  fi
+  rm -f "$up_log"
+  if [[ $TS_BACKEND != Running && -z $TS_AUTH ]]; then
+    die "tailscale did not offer a login URL"
+  fi
+}
+
 ensure_login_and_serve() {
   read_tailscale || die "tailscaled is not answering"
-  if [[ $TS_BACKEND == Running ]]; then
+  if [[ $FORCE_REAUTH -eq 1 ]]; then
+    say "forcing a new tailscale login"
+    tailscale_up
+  elif [[ $TS_BACKEND == Running ]]; then
     say "tailscale is logged in"
   elif [[ $TS_BACKEND == NeedsLogin || $TS_BACKEND == NeedsMachineAuth ]] && [[ -n $TS_AUTH ]]; then
     say "tailscale is waiting for the one-time login"
   else
-    local up_log
-    up_log=$(mktemp)
     say "starting tailscale login"
-    if command -v timeout >/dev/null 2>&1; then
-      timeout 20 "$TAILSCALE_BIN" --socket="$TS_SOCKET" up \
-        --hostname="$HOSTNAME" \
-        --timeout=15s \
-        --accept-dns=false >"$up_log" 2>&1 || true
-    else
-      "$TAILSCALE_BIN" --socket="$TS_SOCKET" up \
-        --hostname="$HOSTNAME" \
-        --timeout=15s \
-        --accept-dns=false >"$up_log" 2>&1 || true
-    fi
-    read_tailscale || die "tailscaled stopped during login"
-    if [[ -z $TS_AUTH ]]; then
-      TS_AUTH=$(login_url_from_file "$up_log")
-    fi
-    rm -f "$up_log"
-    if [[ $TS_BACKEND != Running && -z $TS_AUTH ]]; then
-      die "tailscale did not offer a login URL"
-    fi
+    tailscale_up
   fi
   if [[ $TS_BACKEND == Running && $TS_ONLINE == true ]]; then
     if apply_serve "$SERVE_TARGET"; then

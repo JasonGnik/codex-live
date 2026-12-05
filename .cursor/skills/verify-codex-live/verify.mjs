@@ -1256,6 +1256,16 @@ function checkSetup(ctx) {
   }
   if (!body.includes("userspace-networking")) throw new Error("setup scripts do not start userspace tailscaled");
   if (!body.includes("serve --bg")) throw new Error("setup scripts do not configure tailnet serve");
+  if (!install.includes("--force-reauth")) throw new Error("install-server.sh cannot force a new tailscale login");
+  if (!runtime.includes("LoginName") || !runtime.includes("account=")) {
+    throw new Error("status does not print the Tailscale login name");
+  }
+  if (runtime.includes("PublicKey") || runtime.includes("NodeKey")) {
+    throw new Error("status script names a tailscale key");
+  }
+  const setupDoc = fs.readFileSync(path.join(repo, "docs", "SETUP-FOR-AGENTS.md"), "utf8");
+  if (!setupDoc.includes("## Relay to the user")) throw new Error("setup doc has no Relay to the user section");
+  if (!setupDoc.includes("### Connecting forever")) throw new Error("setup doc has no Connecting forever troubleshooting");
   const smoke = fs.readFileSync(path.join(scripts, "smoke-install.sh"), "utf8");
   if (!smoke.includes("install-server.sh") || !smoke.includes("--no-tunnel")) {
     throw new Error("smoke-install.sh does not run install-server.sh --no-tunnel");

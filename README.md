@@ -14,7 +14,7 @@ On the computer where your agents run, send this to your Grok Bot, or to any cod
 Set up Grokagatchi for me: follow https://github.com/JasonGnik/grokagatchi/blob/main/docs/SETUP-FOR-AGENTS.md and send me the links it tells you to.
 ```
 
-The agent installs the server, starts a private Tailscale address, and sends you the links. You open the Tailscale login once, then paste the tailnet URL into the desktop app. You do not install Rust, and the port stays off the public internet. The manual steps are below if you want to do it yourself.
+The agent installs the server and starts a private Tailscale address. It then walks you through Tailscale on your laptop: install it, sign in, open the one-time login for the server with that same account, and paste the tailnet URL into the app (Settings, then Advanced, then Test). You do not install Rust, and the port stays off the public internet. The manual steps are below if you want to do it yourself.
 
 ## Five minutes on a Grok Bot computer
 

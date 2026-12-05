@@ -20,6 +20,29 @@ PREBUILT=${GROKAGATCHI_PREBUILT:?set GROKAGATCHI_PREBUILT to a codex-live-server
 source "$ROOT/scripts/platform.sh"
 detect_platform
 
+# Login name and tailnet name only. Keys in the same document must not come out.
+identity_json='{"BackendState":"Running","AuthURL":"https://login.tailscale.com/a/example","Self":{"Online":true,"DNSName":"grokagatchi.tail1234.ts.net.","UserID":7,"PublicKey":"nodekey:do-not-print","TailscaleIPs":["100.64.0.1"]},"User":{"7":{"LoginName":"ada@example.com","DisplayName":"Ada Lovelace"}},"CurrentTailnet":{"Name":"example.com"}}'
+identity=$(printf '%s' "$identity_json" | bash -c 'source "$1"; parse_tailscale_status' _ "$ROOT/scripts/runtime.sh")
+nth() { printf '%s\n' "$1" | sed -n "$2p"; }
+[[ "$(nth "$identity" 1)" == "Running" ]]
+[[ "$(nth "$identity" 2)" == "true" ]]
+[[ "$(nth "$identity" 3)" == "grokagatchi.tail1234.ts.net" ]]
+[[ "$(nth "$identity" 4)" == "https://login.tailscale.com/a/example" ]]
+[[ "$(nth "$identity" 5)" == "ada@example.com" ]]
+[[ "$(nth "$identity" 6)" == "example.com" ]]
+if printf '%s\n' "$identity" | grep -E -q 'nodekey|do-not-print|100\.64\.0\.1|Lovelace|PublicKey'; then
+  printf 'smoke: tailscale status leaked a field other than the login name\n' >&2
+  exit 1
+fi
+dropped_json='{"BackendState":"NeedsLogin","AuthURL":"https://evil.example/a/x","Self":{"Online":false,"DNSName":"not-a-tailnet","UserID":1},"User":{"1":{"LoginName":"tskey-auth-abc"}},"CurrentTailnet":{"Name":"ok.example"}}'
+dropped=$(printf '%s' "$dropped_json" | bash -c 'source "$1"; parse_tailscale_status' _ "$ROOT/scripts/runtime.sh")
+[[ "$(nth "$dropped" 1)" == "NeedsLogin" ]]
+[[ "$(nth "$dropped" 2)" == "false" ]]
+[[ -z "$(nth "$dropped" 3)" ]]
+[[ -z "$(nth "$dropped" 4)" ]]
+[[ -z "$(nth "$dropped" 5)" ]]
+[[ "$(nth "$dropped" 6)" == "ok.example" ]]
+
 HOME=$(mktemp -d)
 export HOME
 export PATH="/usr/bin:/bin:${PATH}"
@@ -150,6 +173,10 @@ bash "$ROOT/scripts/status.sh" >"${HOME}/status.out"
 grep -q 'health=ok' "${HOME}/status.out"
 grep -q 'tunnel=skipped' "${HOME}/status.out"
 grep -q "server_pid=${pid1}" "${HOME}/status.out"
+if grep -q '^account=' "${HOME}/status.out"; then
+  printf 'smoke: --no-tunnel printed an account\n' >&2
+  exit 1
+fi
 
 set +e
 bash "$ROOT/scripts/install-server.sh" --no-tunnel --bind "0.0.0.0:${server_port}" >"${HOME}/bad.out" 2>"${HOME}/bad.err"
