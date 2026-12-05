@@ -1,7 +1,41 @@
 // Everything that depends on AgentState lives here: sprite class, fx overlays, tag, sort order.
 // Overlay geometry is ported from Design Studio's gen_playground.py (`char` and `tag`).
 import { spriteSvg, type Sprite } from "./sprites";
-import type { AgentState } from "./types.gen";
+import type { Agent, AgentState } from "./types.gen";
+
+/** Same step or the same phrase, this long, and a working pet is stuck. */
+export const STUCK_MS = 5 * 60 * 1000;
+
+export type VisualState = AgentState | "worried";
+
+const seen = new Map<string, { key: string; at: number }>();
+
+function phraseKey(agent: Agent): string {
+  const step = agent.steps?.find((item) => item.status === "current")?.label ?? "";
+  return `${agent.plain_activity ?? ""}|${step}`;
+}
+
+function repeated(agent: Agent): boolean {
+  const lines = agent.recent_log.filter((entry) => entry.kind === "tool" || entry.kind === "error").map((entry) => entry.text);
+  const tail = lines.slice(-3);
+  return tail.length >= 3 && tail.every((line) => line === tail[0] && line.length > 0);
+}
+
+/**
+ * Worried is a client-only face. The wire state stays working or thinking.
+ * Stuck means the phrase and current step have not changed for five minutes,
+ * the session has been quiet that long, or the last three tool or error lines match.
+ */
+export function visualOf(agent: Agent, now: number): VisualState {
+  if (agent.state !== "working" && agent.state !== "thinking") return agent.state;
+  const key = phraseKey(agent);
+  const prior = seen.get(agent.id);
+  if (!prior || prior.key !== key) seen.set(agent.id, { key, at: now });
+  const quiet = now - agent.last_activity_ms >= STUCK_MS;
+  const held = prior !== undefined && prior.key === key && now - prior.at >= STUCK_MS;
+  if (quiet || held || repeated(agent)) return "worried";
+  return agent.state;
+}
 
 export const TXT = "#f4f1e8";
 const BG = "#0c0c0c";
@@ -69,8 +103,9 @@ function fx(state: AgentState, S: number, c: string): string {
 }
 
 /** A sprite plus its state overlays, sized S px; the caller positions the returned box. */
-export function character(s: Sprite, S: number, state: AgentState, cls = "", withFx = true): string {
-  return `<div class="ch ${cls}" style="position:relative;width:${S}px;height:${S}px;">${spriteSvg(s, S, state)}${withFx ? fx(state, S, s.color) : ""}</div>`;
+export function character(s: Sprite, S: number, state: VisualState, cls = "", withFx = true): string {
+  const overlay = withFx && state !== "worried" ? fx(state, S, s.color) : "";
+  return `<div class="ch ${cls}" style="position:relative;width:${S}px;height:${S}px;">${spriteSvg(s, S, state)}${overlay}</div>`;
 }
 
 export function tag(state: AgentState, color: string, small = false): string {

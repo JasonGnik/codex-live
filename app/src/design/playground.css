@@ -6,7 +6,7 @@ body{margin:0;background:#1d1d1d;color:var(--txt);font-family:'IBM Plex Mono',mo
 .stage-wrap{display:flex;flex-wrap:wrap;gap:40px;padding:40px;align-items:flex-start}
 .frame div{margin:0}
 .spr .pB{fill:var(--c)}.spr .pD{fill:var(--d)}.spr .pW{fill:#f4f1e8}.spr .pK{fill:#05040a}.spr .pF{fill:#ffe14a}.spr .pP{fill:#2a3a7a}.spr .pp{fill:#6c8cff}.spr .pR{fill:#ff3b3b}
-.spr .et,.spr .ec,.spr .ex,.spr .lb{display:none}
+.spr .et,.spr .ec,.spr .ex,.spr .lb,.spr .ew,.spr .sw{display:none}
 .spr .la,.spr .lb{opacity:1}
 /* states: eyes */
 .spr.st-thinking .eo{display:none}.spr.st-thinking .et{display:inline}
@@ -39,6 +39,11 @@ body{margin:0;background:#1d1d1d;color:var(--txt);font-family:'IBM Plex Mono',mo
 .spr.st-error .sb{animation:shake .14s steps(1,end) infinite}
 @keyframes shake{0%{transform:translateX(-.5px)}50%{transform:translateX(.5px)}}
 .spr.st-error .ex{animation:flick .5s steps(1,end) infinite}
+.spr.st-worried .eo{display:none}.spr.st-worried .ew{display:inline}
+.spr.st-worried .sw{display:inline;animation:drip 1.2s steps(4,end) infinite}
+.spr.st-worried .sb{animation:trem .2s steps(1,end) infinite}
+@keyframes trem{0%{transform:translateX(-.25px)}50%{transform:translateX(.25px)}}
+@keyframes drip{0%{transform:translateY(0);opacity:1}100%{transform:translateY(2.4px);opacity:.1}}
 @keyframes flick{0%{opacity:1}50%{opacity:.25}}
 /* clock hands */
 .spr.clk .hand{transform-box:view-box;transform-origin:6px 5.5px}
@@ -101,7 +106,8 @@ body{margin:0;background:#1d1d1d;color:var(--txt);font-family:'IBM Plex Mono',mo
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
   .logtype{width:260px}
-  .spr .et,.spr .ec,.spr .ex,.spr .lb{display:none}
-  .spr.st-thinking .et,.spr.st-done .ec,.spr.st-error .ex{display:inline}
+  .spr .et,.spr .ec,.spr .ex,.spr .lb,.spr .ew,.spr .sw{display:none}
+  .spr.st-thinking .et,.spr.st-done .ec,.spr.st-error .ex,.spr.st-worried .ew,.spr.st-worried .sw{display:inline}
+  .spr.st-worried .eo{display:none}
   .bl0{opacity:1}
 }

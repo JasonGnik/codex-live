@@ -5,7 +5,7 @@
 //! launch — is applied from [`crate::window::desktop_policy`] inside this module.
 
 use crate::window::{self, DesktopPolicy, Frame, WindowChrome};
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, WebviewWindow, Window};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Runtime, WebviewWindow, Window};
 
 // `panel!` resolves these traits at this call site: `NSObjectProtocol` for the
 // class, `ClassType::class` for the AppKit types, and `Message::retain` for the delegate.
@@ -42,6 +42,7 @@ pub fn present(window: &WebviewWindow, chrome: &WindowChrome) -> Result<(), Stri
     }
     #[cfg(target_os = "macos")]
     apply_panel(window, &policy)?;
+    apply_native_resize(window, chrome)?;
     if policy.open_on_launch {
         show_window(window)?;
     }
@@ -58,7 +59,6 @@ fn apply_common(window: &WebviewWindow, policy: &DesktopPolicy) -> Result<(), St
     // macOS and Linux; a refusal must not stop the widget from opening.
     let _ = window.set_visible_on_all_workspaces(policy.all_spaces);
     window.set_skip_taskbar(policy.skip_taskbar).map_err(err)?;
-    window.set_resizable(false).map_err(err)?;
     if policy.transparent {
         let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
     }
@@ -103,6 +103,91 @@ pub fn hide_window(window: &WebviewWindow) -> Result<(), String> {
 
 pub fn drag(window: &WebviewWindow) -> Result<(), String> {
     window.start_dragging().map_err(err)
+}
+
+/// Min, max, aspect, and whether the grip can resize. The charm stays fixed.
+/// The egg keeps 400:500. Screen-only scales from its width and lets the page set the height.
+pub fn apply_resize_policy<R: Runtime>(
+    window: &WebviewWindow<R>,
+    chrome: &WindowChrome,
+) -> Result<(), String> {
+    let collapsed = chrome.placement == window::Placement::Collapsed;
+    window.set_resizable(!collapsed).map_err(err)?;
+    if collapsed {
+        let frame = window::Placement::Collapsed.frame();
+        let size = LogicalSize::new(frame.width as f64, frame.height as f64);
+        window.set_min_size(Some(size)).map_err(err)?;
+        window.set_max_size(Some(size)).map_err(err)?;
+        return Ok(());
+    }
+    if chrome.screen {
+        window
+            .set_min_size(Some(LogicalSize::new(window::SCREEN_W, 72.0)))
+            .map_err(err)?;
+        window
+            .set_max_size(Some(LogicalSize::new(window::SCREEN_W * 2.0, 1200.0)))
+            .map_err(err)?;
+    } else {
+        window
+            .set_min_size(Some(LogicalSize::new(window::SHELL_W, window::SHELL_H)))
+            .map_err(err)?;
+        window
+            .set_max_size(Some(LogicalSize::new(
+                window::SHELL_W * 2.0,
+                window::SHELL_H * 2.0,
+            )))
+            .map_err(err)?;
+    }
+    Ok(())
+}
+
+/// Min, max, and resizable for any runtime, plus the NSPanel aspect and mask on macOS.
+/// The mock-window test calls [`prepare_resize`], which stops before the panel.
+pub fn apply_native_resize(window: &WebviewWindow, chrome: &WindowChrome) -> Result<(), String> {
+    apply_resize_policy(window, chrome)?;
+    #[cfg(target_os = "macos")]
+    {
+        let collapsed = chrome.placement == window::Placement::Collapsed;
+        if collapsed || chrome.screen {
+            set_content_aspect(window, 0.0, 0.0)?;
+        } else {
+            set_content_aspect(window, window::SHELL_W, window::SHELL_H)?;
+        }
+        if !collapsed {
+            add_resizable_mask(window)?;
+        }
+    }
+    Ok(())
+}
+
+/// Make the window resizable, then the webview starts the south-east drag.
+/// A browser build never reaches this: the bridge has no such command, and the grip falls back to CSS.
+#[cfg(test)]
+pub fn prepare_resize<R: Runtime>(
+    window: &WebviewWindow<R>,
+    chrome: &WindowChrome,
+) -> Result<(), String> {
+    apply_resize_policy(window, chrome)
+}
+
+#[cfg(target_os = "macos")]
+fn set_content_aspect(window: &WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    use tauri_nspanel::{objc2_foundation::NSSize, WebviewWindowExt};
+    let panel = window.to_panel::<LiveWidget>().map_err(err)?;
+    panel
+        .as_panel()
+        .setContentAspectRatio(NSSize::new(width, height));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn add_resizable_mask(window: &WebviewWindow) -> Result<(), String> {
+    use tauri_nspanel::{StyleMask, WebviewWindowExt};
+    let panel = window.to_panel::<LiveWidget>().map_err(err)?;
+    panel
+        .add_style_mask(StyleMask::empty().resizable().value())
+        .map_err(err)?;
+    Ok(())
 }
 
 pub fn sync_login(app: &AppHandle, enabled: bool) -> Result<(), String> {

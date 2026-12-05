@@ -1,5 +1,6 @@
-// Pixel characters. Grids, palette, eyes and leg frames come verbatim from Design Studio's
-// sprites.json; SVG structure mirrors their gen_playground.py so playground.css applies as-is.
+// Pixel characters. The six originals are the playground catalog; the seven new ones
+// (Scout, Planner, Painter, Cog, Chat, Coin, Radio) are the Tamagotchi pool. Both are
+// copied into sprites.json. SVG structure matches gen_playground.py so playground.css applies.
 import spec from "./sprites.json";
 import type { AgentState } from "./types.gen";
 
@@ -43,27 +44,81 @@ const GENERIC = {
   legsB: ["...DD..DD...", "..DD....DD.."],
 };
 
-const KNOWN: Map<string, Sprite> = new Map(
-  Object.entries(spec.bots).map(([key, b]) => [
-    b.name.toLowerCase(),
-    {
-      key,
-      color: b.color,
-      dark: b.dark,
-      eyes: b.eyes as Eye[],
-      eyeStyle: b.eye_style as Sprite["eyeStyle"],
-      body: b.body,
-      legsA: b.legs_a,
-      legsB: b.legs_b,
-      hover: false,
-      clock: false,
-      ...EXTRAS[key],
-    },
-  ]),
-);
+type BotSpec = (typeof spec.bots)[keyof typeof spec.bots];
+
+function build(key: string, b: BotSpec): Sprite {
+  return {
+    key,
+    color: b.color,
+    dark: b.dark,
+    eyes: b.eyes as Eye[],
+    eyeStyle: b.eye_style as Sprite["eyeStyle"],
+    body: b.body,
+    legsA: b.legs_a,
+    legsB: b.legs_b,
+    hover: false,
+    clock: false,
+    ...EXTRAS[key],
+  };
+}
+
+const BY_KEY: Map<string, Sprite> = new Map(Object.entries(spec.bots).map(([key, b]) => [key, build(key, b)]));
+const BY_NAME: Map<string, Sprite> = new Map([...BY_KEY.values()].map((sprite) => [spriteName(sprite), sprite]));
+
+function spriteName(sprite: Sprite): string {
+  return (spec.bots as Record<string, { name: string }>)[sprite.key]?.name.toLowerCase() ?? sprite.key;
+}
+
+/** Pool order. The first six are the original bots and stay their default characters. */
+export const POOL = ["career", "redwood", "dyson", "music", "smb", "kc", "scout", "planner", "painter", "cog", "chat", "coin", "radio"] as const;
+
+const LABELS: Record<string, string> = {
+  career: "Briefcase",
+  redwood: "Book",
+  dyson: "Drone",
+  music: "Keyboard",
+  smb: "Envelope",
+  kc: "Clock",
+  scout: "Magnifier",
+  planner: "Calendar",
+  painter: "Paintbrush",
+  cog: "Cog",
+  chat: "Chat bubble",
+  coin: "Coin",
+  radio: "Radio",
+};
+
+export function spriteByKey(key: string): Sprite | undefined {
+  return BY_KEY.get(key);
+}
+
+export function characterLabel(key: string): string {
+  return LABELS[key] ?? key;
+}
+
+export function cycleKey(key: string, dir: 1 | -1): string {
+  const at = POOL.indexOf(key as (typeof POOL)[number]);
+  const next = (Math.max(0, at) + dir + POOL.length) % POOL.length;
+  return POOL[next];
+}
+
+/** The six named bots keep their own key. Anyone else gets a stable pick from the pool. */
+export function defaultCharacter(bot: string): string {
+  const known = BY_NAME.get(bot.trim().toLowerCase());
+  if (known && (POOL as readonly string[]).includes(known.key)) return known.key;
+  let hash = 2166136261;
+  for (const ch of bot) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619);
+  return POOL[(hash >>> 0) % POOL.length];
+}
+
+export function characterKey(bot: string, saved: Record<string, string> | undefined): string {
+  const pick = saved?.[bot];
+  if (pick && (POOL as readonly string[]).includes(pick)) return pick;
+  return defaultCharacter(bot);
+}
 
 export function spriteFor(bot: string): Sprite {
-  const known = KNOWN.get(bot.trim().toLowerCase());
+  const known = BY_NAME.get(bot.trim().toLowerCase());
   if (known) return known;
   let h = 0;
   for (const ch of bot) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
@@ -120,13 +175,33 @@ const HANDS =
 
 const inner = new Map<Sprite, string>();
 
-export function spriteSvg(s: Sprite, size: number, state: AgentState): string {
+function worried(s: Sprite): string {
+  const px = (x: number, y: number, ch: string, w = 1) =>
+    `<rect class="p${ch}" x="${x}" y="${y}" width="${w}" height="1"/>`;
+  let ew = "";
+  s.eyes.forEach(([x, y], i) => {
+    const innerRight = i === 0;
+    const brow = innerRight ? x + 1 : x;
+    if (s.eyeStyle === "light") ew += px(x, y, "W", 2) + px(x, y + 1, "W", 2) + px(innerRight ? x + 1 : x, y + 1, "K");
+    else ew += px(x, y + 1, "K", 2);
+    ew += px(brow, y - 1, "K");
+  });
+  const y0 = s.eyes[0]?.[1] ?? 3;
+  const my = y0 + 3 + (s.key === "chat" ? 1 : 0);
+  if (my + 1 <= 9) ew += px(4, my + 1, "K") + px(5, my, "K", 2) + px(7, my + 1, "K");
+  else ew += px(4, y0 + 2, "K", 4);
+  const sw = `<rect class="pW" x="0" y="0" width="1" height="1"/><rect class="pp" x="0" y="1" width="1" height="2"/>`;
+  return `<g class="ew">${ew}</g><g class="sw">${sw}</g>`;
+}
+
+export function spriteSvg(s: Sprite, size: number, state: AgentState | "worried"): string {
   let g = inner.get(s);
   if (g === undefined) {
     g =
       rects(s.body) +
       `<g class="la">${rects(s.legsA, 10)}</g><g class="lb">${rects(s.legsB, 10)}</g>` +
       eyes(s) +
+      worried(s) +
       (s.clock ? HANDS : "");
     inner.set(s, g);
   }

@@ -1,7 +1,7 @@
-//! Codex Live widget. A frameless transparent window, shown on launch, with a menu-bar
+//! Grokagatchi widget. A frameless transparent window, shown on launch, with a menu-bar
 //! tray as a second way to show, hide, and quit. The webview only renders the
 //! [`feed::FeedSnapshot`] it is sent; all networking is in `feed.rs`. Window and login
-//! calls stay in [`desktop`].
+//! calls stay in [`desktop`]. The crate name stays `codex-live-app`.
 
 mod config;
 mod desktop;
@@ -11,22 +11,26 @@ mod window;
 
 use config::Config;
 use settings::LocalSettings;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, State, WindowEvent};
-use tokio::sync::{watch, Notify};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tokio::sync::watch;
 use window::{Placement, WindowChrome, WindowSnapshot};
 
 struct AppState {
     config: Mutex<Config>,
     servers: watch::Sender<Vec<String>>,
-    /// `false` asks the server for active agents only. `true` is the last 24 hours.
+    /// `true` (the default) is the last 24 hours, so the nap zone can list sleepers.
+    /// `false` asks the server for active agents only.
     recent: watch::Sender<bool>,
-    retry: Arc<Notify>,
+    retry: Arc<feed::WakeSignal>,
     feed: feed::Shared,
     /// Expanded or collapsed, the last logical position, and launch-at-login.
     chrome: Mutex<WindowChrome>,
     /// Selected shell id and the bot-to-character map. Not the window.
     appearance: Mutex<LocalSettings>,
+    /// Bumps on every resize event so only the last one snaps the window.
+    resize_gen: AtomicU64,
 }
 
 #[tauri::command]
@@ -41,12 +45,26 @@ fn set_servers(
     servers: Vec<String>,
 ) -> Result<Config, String> {
     let config = Config {
+        version: config::VERSION,
         servers: config::normalize(servers)?,
     };
     config::save(&app, &config)?;
     *state.config.lock().unwrap() = config.clone();
     state.servers.send_replace(config.servers.clone());
+    let _ = app.emit("config", &config);
     Ok(config)
+}
+
+/// One try of the pasted URL. Returns within 5s: `Connected`, `HTTP <status>`, or a plain miss.
+/// The address itself stays out of the sentence.
+#[tauri::command]
+async fn test_server(url: String) -> Result<String, String> {
+    let servers = config::normalize(vec![url])?;
+    let url = servers
+        .into_iter()
+        .next()
+        .ok_or("add at least one server URL")?;
+    Ok(feed::probe(&url).await)
 }
 
 #[tauri::command]
@@ -56,7 +74,7 @@ fn feed_snapshot(state: State<AppState>) -> feed::FeedSnapshot {
 
 #[tauri::command]
 fn retry_now(state: State<AppState>) {
-    state.retry.notify_waiters();
+    state.retry.poke();
 }
 
 #[tauri::command]
@@ -72,6 +90,29 @@ fn quit(app: AppHandle) {
 #[tauri::command]
 fn get_settings(state: State<AppState>) -> LocalSettings {
     state.appearance.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn set_appearance(
+    app: AppHandle,
+    state: State<AppState>,
+    settings: LocalSettings,
+) -> Result<LocalSettings, String> {
+    let settings = settings::store(&app, settings)?;
+    *state.appearance.lock().unwrap() = settings.clone();
+    Ok(settings)
+}
+
+/// One native notification. The webview decides when an attention value is new.
+#[tauri::command]
+fn notify(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -91,10 +132,92 @@ fn set_placement(
         window::save(&app, &chrome)?;
         chrome.snapshot()
     };
-    if let Some(window) = app.get_webview_window("main") {
-        desktop::resize(&window, placement.frame())?;
-    }
+    sync_window(&app, &snapshot)?;
     Ok(snapshot)
+}
+
+fn sync_window(app: &AppHandle, snapshot: &WindowSnapshot) -> Result<(), String> {
+    let Some(window) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    let chrome = app.state::<AppState>().chrome.lock().unwrap().clone();
+    desktop::apply_native_resize(&window, &chrome)?;
+    desktop::resize(&window, snapshot_frame(snapshot))
+}
+
+fn snapshot_frame(snapshot: &WindowSnapshot) -> window::Frame {
+    window::Frame {
+        width: snapshot.width,
+        height: snapshot.height,
+    }
+}
+
+#[tauri::command]
+fn set_scale(app: AppHandle, state: State<AppState>, scale: f64) -> Result<WindowSnapshot, String> {
+    let snapshot = {
+        let mut chrome = state.chrome.lock().unwrap();
+        if chrome.placement != Placement::Collapsed {
+            if chrome.screen {
+                chrome.screen_scale = window::Scale::or(scale, 1.75);
+            } else {
+                chrome.scale = window::Scale::new(scale);
+            }
+            window::save(&app, &chrome)?;
+        }
+        chrome.snapshot()
+    };
+    sync_window(&app, &snapshot)?;
+    Ok(snapshot)
+}
+
+/// The only window that shows the server URL. The device LCD never does.
+#[tauri::command]
+fn open_advanced(app: AppHandle) -> Result<serde_json::Value, String> {
+    if let Some(window) = app.get_webview_window("advanced") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(serde_json::json!({ "inline": false }));
+    }
+    let url = tauri::WebviewUrl::App("index.html?panel=advanced".into());
+    tauri::WebviewWindowBuilder::new(&app, "advanced", url)
+        .title("Grokagatchi Advanced")
+        .inner_size(360.0, 420.0)
+        .min_inner_size(320.0, 360.0)
+        .resizable(true)
+        .decorations(true)
+        .always_on_top(true)
+        .build()
+        .map_err(|err| err.to_string())?;
+    Ok(serde_json::json!({ "inline": false }))
+}
+
+#[tauri::command]
+fn set_screen(
+    app: AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<WindowSnapshot, String> {
+    let snapshot = {
+        let mut chrome = state.chrome.lock().unwrap();
+        chrome.screen = enabled;
+        if enabled && chrome.placement == Placement::Collapsed {
+            chrome.placement = Placement::Expanded;
+        }
+        window::save(&app, &chrome)?;
+        chrome.snapshot()
+    };
+    sync_window(&app, &snapshot)?;
+    Ok(snapshot)
+}
+
+/// The grip asks for this before it starts a native south-east resize.
+/// The browser bridge does not implement it, so that build keeps the CSS drag.
+#[tauri::command]
+fn prepare_resize(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    let chrome = state.chrome.lock().unwrap().clone();
+    let window = app.get_webview_window("main").ok_or("no main window")?;
+    desktop::apply_native_resize(&window, &chrome)
 }
 
 #[tauri::command]
@@ -127,13 +250,13 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let quit = MenuItem::with_id(app, "quit", "Quit Codex Live", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Grokagatchi", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&quit])?;
     TrayIconBuilder::with_id("main")
         .icon_templated(tauri::image::Image::from_bytes(include_bytes!(
             "../icons/tray-template.png"
         ))?)
-        .tooltip("Codex Live")
+        .tooltip("Grokagatchi")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
@@ -167,10 +290,12 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().plugin(tauri_plugin_autostart::init(
-        tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-        None,
-    ));
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ));
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_nspanel::init());
 
@@ -178,23 +303,31 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             set_servers,
+            test_server,
             feed_snapshot,
             retry_now,
             set_recent,
             quit,
             get_settings,
+            set_appearance,
+            notify,
             window_state,
             set_placement,
             set_launch_at_login,
             drag_window,
-            fit_window
+            fit_window,
+            set_scale,
+            set_screen,
+            prepare_resize,
+            open_advanced
         ])
         .setup(|app| {
             let config = config::load(app.handle());
             let (servers, rx) = watch::channel(config.servers.clone());
-            let (recent_tx, recent_rx) = watch::channel(false);
-            let shared: feed::Shared = Arc::new(Mutex::new(feed::initial(&config.servers[0])));
-            let retry = Arc::new(Notify::new());
+            let (recent_tx, recent_rx) = watch::channel(true);
+            let lead = config.servers.first().map(String::as_str).unwrap_or("");
+            let shared: feed::Shared = Arc::new(Mutex::new(feed::initial(lead)));
+            let retry = Arc::new(feed::WakeSignal::new());
 
             let window = app.get_webview_window("main").expect("main window");
             let mut chrome = window::load(app.handle());
@@ -215,6 +348,7 @@ pub fn run() {
                 feed: shared.clone(),
                 chrome: Mutex::new(chrome.clone()),
                 appearance: Mutex::new(appearance),
+                resize_gen: AtomicU64::new(0),
             });
             tauri::async_runtime::spawn(feed::run(
                 app.handle().clone(),
@@ -238,8 +372,8 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::Moved(position) = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::Moved(position) => {
                 let (x, y) = desktop::logical_origin(window, *position);
                 let state = window.state::<AppState>();
                 let changed = {
@@ -251,7 +385,61 @@ pub fn run() {
                     let _ = window::save(window.app_handle(), &chrome);
                 }
             }
+            WindowEvent::Resized(size) => {
+                let factor = window.scale_factor().unwrap_or(1.0);
+                let logical_w = size.width as f64 / factor;
+                let logical_h = size.height as f64 / factor;
+                let state = window.state::<AppState>();
+                let (changed, snap) = {
+                    let mut chrome = state.chrome.lock().unwrap();
+                    chrome.note_resize(logical_w, logical_h)
+                };
+                if changed {
+                    let chrome = state.chrome.lock().unwrap().clone();
+                    let _ = window::save(window.app_handle(), &chrome);
+                    let _ = window.emit("chrome", chrome.snapshot());
+                }
+                let Some(frame) = snap else {
+                    return;
+                };
+                let gen = state.resize_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                let handle = window.app_handle().clone();
+                let label = window.label().to_string();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(170)).await;
+                    if handle.state::<AppState>().resize_gen.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    if let Some(win) = handle.get_webview_window(&label) {
+                        let _ = desktop::resize(&win, frame);
+                    }
+                });
+            }
+            _ => {}
         })
         .run(tauri::generate_context!())
-        .expect("error while running Codex Live");
+        .expect("error while running Grokagatchi");
+}
+
+#[cfg(test)]
+mod resize_drag {
+    use super::*;
+    use tauri::Manager;
+
+    /// `prepare_resize` arms min, max, and resizable. The drag itself is Tauri's
+    /// `Window::start_resize_dragging` for the south-east corner. The mock runtime
+    /// accepts that call; a Mac still has to confirm the live NSPanel drag.
+    #[test]
+    fn south_east_resize_starts_on_the_mock_window() {
+        let app = tauri::test::mock_app();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .inner_size(400.0, 500.0)
+            .build()
+            .expect("mock window");
+        desktop::prepare_resize(&webview, &WindowChrome::default()).expect("resize policy");
+        let window = app.get_window("main").expect("window");
+        window
+            .start_resize_dragging(tauri_runtime::ResizeDirection::SouthEast)
+            .expect("south-east drag");
+    }
 }

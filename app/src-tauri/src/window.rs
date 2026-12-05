@@ -71,9 +71,10 @@ pub struct Frame {
 }
 
 /// Expanded is the device. Collapsed is the charm. There is no OS minimize.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Placement {
+    #[default]
     Expanded,
     Collapsed,
 }
@@ -81,23 +82,17 @@ pub enum Placement {
 impl Placement {
     pub fn frame(self) -> Frame {
         match self {
-            // The placeholder egg. The shell CSS uses the same width and height,
-            // which `window_state` reports, so the window and the drawing stay one size.
+            // The Tamagotchi shell is 400×500. The charm window is 84×100.
+            // CSS uses the same numbers, and `window_state` reports them.
             Placement::Expanded => Frame {
-                width: 480,
-                height: 720,
+                width: 400,
+                height: 500,
             },
             Placement::Collapsed => Frame {
-                width: 56,
-                height: 56,
+                width: 84,
+                height: 100,
             },
         }
-    }
-}
-
-impl Default for Placement {
-    fn default() -> Self {
-        Self::Expanded
     }
 }
 
@@ -105,8 +100,38 @@ fn login_on_by_default() -> bool {
     true
 }
 
+/// The window's size as one value: 1.00 is the base frame, 2.00 is the largest.
+/// The egg multiplies 400×500 by this. Screen-only multiplies its own base by it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Scale(f64);
+
+impl Scale {
+    pub fn new(value: f64) -> Self {
+        Self::or(value, 1.0)
+    }
+
+    pub fn or(value: f64, fallback: f64) -> Self {
+        let fallback = if fallback.is_finite() { fallback } else { 1.0 };
+        let value = if value.is_finite() { value } else { fallback };
+        let min = SHELL_SCALE_MIN.min(SCREEN_SCALE_MIN);
+        let max = SHELL_SCALE_MAX.max(SCREEN_SCALE_MAX);
+        Self(((value * 100.0).round() / 100.0).clamp(min, max))
+    }
+
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl PartialEq<f64> for Scale {
+    fn eq(&self, other: &f64) -> bool {
+        (self.0 - other).abs() < 0.001
+    }
+}
+
 /// The persisted widget. `width` and `height` are not stored; they come from [`Placement::frame`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowChrome {
     pub placement: Placement,
     #[serde(default)]
@@ -115,6 +140,34 @@ pub struct WindowChrome {
     pub y: Option<i32>,
     #[serde(default = "login_on_by_default")]
     pub launch_at_login: bool,
+    /// Uniform scale of the egg. 1 is 400×500. The charm ignores this.
+    #[serde(default = "shell_scale_default")]
+    pub scale: Scale,
+    /// The LCD fills the window, with no shell around it.
+    #[serde(default)]
+    pub screen: bool,
+    /// Uniform scale of the screen-only window. 1.75 is the first open.
+    /// The webview then reflows and `fit_window` matches the page height.
+    #[serde(default = "screen_scale_default")]
+    pub screen_scale: Scale,
+}
+
+pub const SHELL_W: f64 = 400.0;
+pub const SHELL_H: f64 = 500.0;
+/// Screen-only frame before the page reflows: 300px LCD plus the 8px padding.
+pub const SCREEN_W: f64 = 316.0;
+pub const SCREEN_H: f64 = 300.0;
+pub const SHELL_SCALE_MIN: f64 = 1.0;
+pub const SHELL_SCALE_MAX: f64 = 2.0;
+pub const SCREEN_SCALE_MIN: f64 = 1.0;
+pub const SCREEN_SCALE_MAX: f64 = 2.0;
+
+fn shell_scale_default() -> Scale {
+    Scale::new(1.0)
+}
+
+fn screen_scale_default() -> Scale {
+    Scale::or(1.75, 1.75)
 }
 
 impl Default for WindowChrome {
@@ -124,12 +177,15 @@ impl Default for WindowChrome {
             x: None,
             y: None,
             launch_at_login: true,
+            scale: shell_scale_default(),
+            screen: false,
+            screen_scale: screen_scale_default(),
         }
     }
 }
 
 /// What the webview reads. Size is derived so the shell and the window cannot disagree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WindowSnapshot {
     pub placement: Placement,
     pub x: Option<i32>,
@@ -137,11 +193,30 @@ pub struct WindowSnapshot {
     pub launch_at_login: bool,
     pub width: u32,
     pub height: u32,
+    pub scale: f64,
+    pub screen: bool,
+    pub screen_scale: f64,
 }
 
 impl WindowChrome {
+    /// The window size. Collapsed is always the charm. Otherwise the egg or the
+    /// screen-only LCD, scaled uniformly so the picture keeps its aspect ratio.
     pub fn frame(&self) -> Frame {
-        self.placement.frame()
+        if self.placement == Placement::Collapsed {
+            return Placement::Collapsed.frame();
+        }
+        if self.screen {
+            let scale = self.screen_scale.get();
+            return Frame {
+                width: (SCREEN_W * scale).round() as u32,
+                height: (SCREEN_H * scale).round() as u32,
+            };
+        }
+        let scale = self.scale.get();
+        Frame {
+            width: (SHELL_W * scale).round() as u32,
+            height: (SHELL_H * scale).round() as u32,
+        }
     }
 
     pub fn snapshot(&self) -> WindowSnapshot {
@@ -153,7 +228,56 @@ impl WindowChrome {
             launch_at_login: self.launch_at_login,
             width: frame.width,
             height: frame.height,
+            scale: self.scale.get(),
+            screen: self.screen,
+            screen_scale: self.screen_scale.get(),
         }
+    }
+
+    /// A live resize. `changed` means the saved scale moved. `snap` is the size to
+    /// apply once the drag has settled, so `set_size` does not cancel the drag.
+    pub fn note_resize(&mut self, logical_w: f64, logical_h: f64) -> (bool, Option<Frame>) {
+        if self.placement == Placement::Collapsed {
+            let frame = Placement::Collapsed.frame();
+            let off = (logical_w - frame.width as f64).abs() > 1.0
+                || (logical_h - frame.height as f64).abs() > 1.0;
+            return (false, if off { Some(frame) } else { None });
+        }
+        if !logical_w.is_finite() || !logical_h.is_finite() || logical_w < 40.0 {
+            return (false, None);
+        }
+        if self.screen {
+            let scale = Scale::or(logical_w / SCREEN_W, 1.75);
+            let changed = (self.screen_scale.get() - scale.get()).abs() > 0.001;
+            self.screen_scale = scale;
+            let width = (SCREEN_W * scale.get()).round();
+            let height = logical_h.clamp(72.0, 1200.0).round();
+            let snap = if (logical_w - width).abs() > 0.5 {
+                Some(Frame {
+                    width: width as u32,
+                    height: height as u32,
+                })
+            } else {
+                None
+            };
+            return (changed, snap);
+        }
+        // The smaller axis wins, so a drag that shortens either side shrinks
+        // and the snap never grows the window back.
+        let scale = Scale::new((logical_w / SHELL_W).min(logical_h / SHELL_H));
+        let changed = (self.scale.get() - scale.get()).abs() > 0.001;
+        self.scale = scale;
+        let width = (SHELL_W * scale.get()).round();
+        let height = (SHELL_H * scale.get()).round();
+        let snap = if (logical_w - width).abs() > 0.5 || (logical_h - height).abs() > 0.5 {
+            Some(Frame {
+                width: width as u32,
+                height: height as u32,
+            })
+        } else {
+            None
+        };
+        (changed, snap)
     }
 
     /// Remember a top-left in logical pixels. Returns whether it changed.
@@ -170,7 +294,10 @@ impl WindowChrome {
 
 /// A bad or missing file is the default widget: expanded, unplaced, login on.
 pub fn parse(text: &str) -> WindowChrome {
-    serde_json::from_str(text).unwrap_or_default()
+    let mut chrome: WindowChrome = serde_json::from_str(text).unwrap_or_default();
+    chrome.scale = Scale::new(chrome.scale.get());
+    chrome.screen_scale = Scale::or(chrome.screen_scale.get(), 1.75);
+    chrome
 }
 
 pub fn load_path(path: &Path) -> WindowChrome {
@@ -210,8 +337,8 @@ pub fn clamp_frame(width: f64, height: f64) -> (f64, f64) {
         return (frame.width as f64, frame.height as f64);
     }
     (
-        width.clamp(56.0, 900.0).round(),
-        height.clamp(56.0, 1200.0).round(),
+        width.clamp(72.0, 900.0).round(),
+        height.clamp(72.0, 1200.0).round(),
     )
 }
 
@@ -254,19 +381,19 @@ mod tests {
         assert_eq!(
             Placement::Expanded.frame(),
             Frame {
-                width: 480,
-                height: 720
+                width: 400,
+                height: 500
             }
         );
         assert_eq!(
             Placement::Collapsed.frame(),
             Frame {
-                width: 56,
-                height: 56
+                width: 84,
+                height: 100
             }
         );
         let snap = WindowChrome::default().snapshot();
-        assert_eq!((snap.width, snap.height), (480, 720));
+        assert_eq!((snap.width, snap.height), (400, 500));
         assert!(snap.launch_at_login);
         assert_eq!(snap.placement, Placement::Expanded);
         assert_eq!((snap.x, snap.y), (None, None));
@@ -295,15 +422,110 @@ mod tests {
         save_path(&path, &chrome).unwrap();
         let loaded = load_path(&path);
         assert_eq!(loaded, chrome);
-        assert_eq!(loaded.snapshot().width, 56);
+        assert_eq!(loaded.snapshot().width, 84);
+        assert_eq!(loaded.scale, 1.0);
+        assert!(!loaded.screen);
+        assert_eq!(loaded.screen_scale, 1.75);
+
+        chrome.placement = Placement::Expanded;
+        chrome.scale = Scale::new(1.5);
+        chrome.screen = true;
+        chrome.screen_scale = Scale::new(2.0);
+        save_path(&path, &chrome).unwrap();
+        let scaled = load_path(&path);
+        assert_eq!(scaled.snapshot().width, 632);
+        assert_eq!(scaled.snapshot().height, 600);
+        assert_eq!(
+            WindowChrome {
+                screen: false,
+                ..scaled.clone()
+            }
+            .frame(),
+            Frame {
+                width: 600,
+                height: 750
+            }
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
+    fn resize_keeps_ratio_and_bounds() {
+        let mut chrome = WindowChrome::default();
+        let (changed, snap) = chrome.note_resize(460.0, 560.0);
+        assert!(changed);
+        assert_eq!(chrome.scale, 1.12);
+        assert_eq!(
+            snap,
+            Some(Frame {
+                width: 448,
+                height: 560
+            })
+        );
+        let (again, _) = chrome.note_resize(448.0, 560.0);
+        assert!(!again);
+        chrome.note_resize(900.0, 2000.0);
+        assert_eq!(chrome.scale, 2.0);
+        assert_eq!(chrome.frame().width, 800);
+        assert_eq!(chrome.frame().height, 1000);
+        chrome.note_resize(100.0, 100.0);
+        assert_eq!(chrome.scale, 1.0);
+        chrome.placement = Placement::Collapsed;
+        let (changed, snap) = chrome.note_resize(200.0, 200.0);
+        assert!(!changed);
+        assert_eq!(chrome.scale, 1.0);
+        assert_eq!(
+            snap,
+            Some(Frame {
+                width: 84,
+                height: 100
+            })
+        );
+        chrome.placement = Placement::Expanded;
+        chrome.screen = true;
+        chrome.screen_scale = Scale::new(1.0);
+        let (changed, snap) = chrome.note_resize(500.0, 640.0);
+        assert!(changed);
+        assert_eq!(chrome.screen_scale, 1.58);
+        assert_eq!(snap.unwrap().height, 640);
+        let (_, none) = chrome.note_resize(0.0, 0.0);
+        assert!(none.is_none());
+        assert_eq!(chrome.screen_scale, 1.58);
+    }
+
+    #[test]
+    fn scale_shrinks_from_150_and_stops_at_the_minimum() {
+        let mut chrome = WindowChrome {
+            scale: Scale::new(1.5),
+            ..WindowChrome::default()
+        };
+        chrome.note_resize(520.0, 700.0);
+        assert!(chrome.scale.get() < 1.5, "{}", chrome.scale.get());
+        assert!(chrome.scale.get() >= 1.0);
+        let frame = chrome.frame();
+        assert!(frame.width < 600, "{}", frame.width);
+        assert_eq!(frame.width * 5, frame.height * 4);
+        chrome.note_resize(80.0, 90.0);
+        assert_eq!(chrome.scale, 1.0);
+        assert_eq!(chrome.frame().width, 400);
+
+        let mut screen = WindowChrome {
+            screen: true,
+            screen_scale: Scale::new(1.5),
+            ..WindowChrome::default()
+        };
+        screen.note_resize(400.0, 500.0);
+        assert!(screen.screen_scale.get() < 1.5, "{}", screen.screen_scale.get());
+        assert!(screen.screen_scale.get() >= 1.0);
+        screen.note_resize(100.0, 400.0);
+        assert_eq!(screen.screen_scale, 1.0);
+    }
+
+    #[test]
     fn clamp_rejects_nonsense() {
-        assert_eq!(clamp_frame(480.2, 719.6), (480.0, 720.0));
-        assert_eq!(clamp_frame(10.0, 9_999.0), (56.0, 1200.0));
-        assert_eq!(clamp_frame(f64::NAN, 10.0), (480.0, 720.0));
+        assert_eq!(clamp_frame(400.2, 499.6), (400.0, 500.0));
+        assert_eq!(clamp_frame(10.0, 9_999.0), (72.0, 1200.0));
+        assert_eq!(clamp_frame(f64::NAN, 10.0), (400.0, 500.0));
     }
 
     /// The integers `apply_panel` passes to AppKit are the ones `fullscreen_policy` locks.

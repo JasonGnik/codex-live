@@ -230,6 +230,265 @@
     "..DD....DD.."
    ],
    "theme": "clock-faced robot"
+  },
+  "scout": {
+   "name": "Scout",
+   "color": "#4da3ff",
+   "dark": "#2468c9",
+   "eyes": [
+    [
+     3,
+     3
+    ],
+    [
+     7,
+     3
+    ]
+   ],
+   "eye_style": "light",
+   "body": [
+    "...DDDDDD...",
+    "..DBBBBBBD..",
+    ".DBBBBBBWWD.",
+    ".DBBBBBBBBD.",
+    ".DBBBBBBBBD.",
+    ".DBBBBBBBBD.",
+    ".DBBBBBBBBD.",
+    "..DBBBBBBDD.",
+    "...DDDDDD.DD",
+    "..........WW"
+   ],
+   "legs_a": [
+    "...DD..DD...",
+    "...DD..DD..."
+   ],
+   "legs_b": [
+    "...DD..DD...",
+    "..DD....DD.."
+   ],
+   "theme": "magnifier researcher"
+  },
+  "planner": {
+   "name": "Planner",
+   "color": "#f4f1e8",
+   "dark": "#a9adbc",
+   "eyes": [
+    [
+     3,
+     4
+    ],
+    [
+     7,
+     4
+    ]
+   ],
+   "eye_style": "dark",
+   "body": [
+    "..K......K..",
+    ".RRRRRRRRRR.",
+    ".RRRRRRRRRR.",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    ".BDBBDBBRBB.",
+    ".BBDBBDBBDB.",
+    ".DDDDDDDDDD."
+   ],
+   "legs_a": [
+    "...DD..DD...",
+    "...DD..DD..."
+   ],
+   "legs_b": [
+    "...DD..DD...",
+    "..DD....DD.."
+   ],
+   "theme": "calendar scheduler"
+  },
+  "painter": {
+   "name": "Painter",
+   "color": "#ff2e88",
+   "dark": "#b3105c",
+   "eyes": [
+    [
+     3,
+     4
+    ],
+    [
+     7,
+     4
+    ]
+   ],
+   "eye_style": "light",
+   "body": [
+    "......pp....",
+    "......WW....",
+    "......FF....",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    ".BpBBBBFBBB.",
+    ".BBBBWBBBpB.",
+    ".DDDDDDDDDD."
+   ],
+   "legs_a": [
+    "...DD..DD...",
+    "...DD..DD..."
+   ],
+   "legs_b": [
+    "...DD..DD...",
+    "..DD....DD.."
+   ],
+   "theme": "paintbrush designer"
+  },
+  "cog": {
+   "name": "Cog",
+   "color": "#aeb8cc",
+   "dark": "#6f7c99",
+   "eyes": [
+    [
+     3,
+     3
+    ],
+    [
+     7,
+     3
+    ]
+   ],
+   "eye_style": "light",
+   "body": [
+    "..BB.BB.BB..",
+    ".BBBBBBBBBB.",
+    "BBBBBBBBBBBB",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    "BBBBBBBBBBBB",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    ".BBBBDDBBBB.",
+    "..DD.DD.DD.."
+   ],
+   "legs_a": [
+    "...DD..DD...",
+    "...DD..DD..."
+   ],
+   "legs_b": [
+    "...DD..DD...",
+    "..DD....DD.."
+   ],
+   "theme": "cog and wrench devops"
+  },
+  "chat": {
+   "name": "Chat",
+   "color": "#ff9ccf",
+   "dark": "#d65fa0",
+   "eyes": [
+    [
+     3,
+     2
+    ],
+    [
+     7,
+     2
+    ]
+   ],
+   "eye_style": "light",
+   "body": [
+    "..BBBBBBBB..",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    ".BBBKBKBKBB.",
+    ".BBBBBBBBBB.",
+    "..BBBBBBBB..",
+    "....BBB.....",
+    ".....B......"
+   ],
+   "legs_a": [
+    "...DD..DD...",
+    "...DD..DD..."
+   ],
+   "legs_b": [
+    "...DD..DD...",
+    "..DD....DD.."
+   ],
+   "theme": "speech bubble"
+  },
+  "coin": {
+   "name": "Coin",
+   "color": "#ffc21a",
+   "dark": "#c28f00",
+   "eyes": [
+    [
+     3,
+     2
+    ],
+    [
+     7,
+     2
+    ]
+   ],
+   "eye_style": "light",
+   "body": [
+    "...DDDDDD...",
+    "..DBBBBBBD..",
+    ".DBBBBBBBBD.",
+    ".DBBBBBBBBD.",
+    ".DBBBWWWBBD.",
+    ".DBBBWBBBBD.",
+    ".DBBBWWWBBD.",
+    ".DBBBBBWBBD.",
+    "..DBBWWWBD..",
+    "...DDDDDD..."
+   ],
+   "legs_a": [
+    "...DD..DD...",
+    "...DD..DD..."
+   ],
+   "legs_b": [
+    "...DD..DD...",
+    "..DD....DD.."
+   ],
+   "theme": "coin finance bot"
+  },
+  "radio": {
+   "name": "Radio",
+   "color": "#4a5cff",
+   "dark": "#2a37c4",
+   "eyes": [
+    [
+     3,
+     3
+    ],
+    [
+     7,
+     3
+    ]
+   ],
+   "eye_style": "light",
+   "body": [
+    ".........D..",
+    "........D...",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBBB.",
+    ".BBBBBBBBFB.",
+    ".BKBKBKBKBB.",
+    ".BKBKBKBKBB.",
+    ".BBBBBBBBBB.",
+    ".DDDDDDDDDD."
+   ],
+   "legs_a": [
+    "...DD..DD...",
+    "...DD..DD..."
+   ],
+   "legs_b": [
+    "...DD..DD...",
+    "..DD....DD.."
+   ],
+   "theme": "news radio"
   }
  }
 }

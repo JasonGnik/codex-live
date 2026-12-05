@@ -14,6 +14,7 @@ use super::finish::{finish, Observed};
 use super::read::{self, mtime_ms};
 use super::{absent, SessionSource, SnapshotRequest, SourceHealth, SourceSnapshot};
 use crate::naming::BotMap;
+use crate::phrase::Observation;
 use crate::procfs;
 use crate::redact::clean;
 use crate::state::LastEvent;
@@ -142,6 +143,7 @@ struct Acc {
     reasoning: u64,
     last_context: Option<u64>,
     used: bool,
+    observation: Observation,
 }
 
 fn parse_file(path: &Path) -> Option<Observed> {
@@ -166,6 +168,7 @@ fn parse_file(path: &Path) -> Option<Observed> {
         reasoning: 0,
         last_context: None,
         used: false,
+        observation: Observation::default(),
     };
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
@@ -221,6 +224,7 @@ fn parse_file(path: &Path) -> Option<Observed> {
         last_event: acc.last_event,
         last_text: acc.last_text,
         log: acc.log,
+        observation: acc.observation,
         tokens: if acc.used {
             Tokens {
                 cached_input: acc.cached,
@@ -231,7 +235,9 @@ fn parse_file(path: &Path) -> Option<Observed> {
                 context_window: None,
                 last_turn_input: acc.last_context,
                 source: TokenSource::Rollout,
+                new_tokens: 0,
             }
+            .finish()
         } else {
             empty_tokens()
         },
@@ -279,11 +285,22 @@ fn note_content(acc: &mut Acc, content: &Value, ts: &str) {
         match kind {
             "tool_use" => {
                 let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                let input = block.get("input").cloned().unwrap_or(Value::Null);
+                acc.observation.note_tool(Provider::Claude, name, &input);
                 acc.push(LogKind::Tool, name, ts, LastEvent::ToolRunning);
             }
-            "tool_result" => acc.push(LogKind::ToolResult, "done", ts, LastEvent::ToolFinished),
-            "thinking" => acc.push(LogKind::Reasoning, "thinking", ts, LastEvent::Reasoning),
-            "text" => acc.push(LogKind::Message, "reply", ts, LastEvent::AssistantMessage),
+            "tool_result" => {
+                acc.observation.note_thinking();
+                acc.push(LogKind::ToolResult, "done", ts, LastEvent::ToolFinished);
+            }
+            "thinking" => {
+                acc.observation.note_thinking();
+                acc.push(LogKind::Reasoning, "thinking", ts, LastEvent::Reasoning);
+            }
+            "text" => {
+                acc.observation.note_thinking();
+                acc.push(LogKind::Message, "reply", ts, LastEvent::AssistantMessage);
+            }
             _ => {}
         }
     }
@@ -335,6 +352,7 @@ fn empty_tokens() -> Tokens {
         context_window: None,
         last_turn_input: None,
         source: TokenSource::None,
+        new_tokens: 0,
     }
 }
 
@@ -409,6 +427,6 @@ mod tests {
         let json = serde_json::to_string(&snap.agents).unwrap();
         assert!(!json.contains("do-not-read"));
         assert!(!json.contains("cache_creation"));
-        assert!(json.contains("Read") || main.recent_log.iter().any(|l| l.text == "Read"));
+        assert!(main.recent_log.iter().any(|l| l.kind == LogKind::Read));
     }
 }

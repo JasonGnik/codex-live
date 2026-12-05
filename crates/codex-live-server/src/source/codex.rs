@@ -3,6 +3,7 @@
 use super::{absent, SessionSource, SnapshotRequest, SourceHealth, SourceSnapshot};
 use crate::db::{self, DbSnapshot, ThreadRow};
 use crate::naming::BotMap;
+use crate::phrase::describe;
 use crate::procfs::{self, ProcScan};
 use crate::redact::clean;
 use crate::rollout::{self, RolloutSummary};
@@ -354,6 +355,12 @@ fn to_agent(
     let depth = spawn
         .and_then(|s| s.depth)
         .unwrap_or(u32::from(c.parent_id.is_some()));
+    let observation = c
+        .rollout
+        .as_ref()
+        .map(|r| r.observation.clone())
+        .unwrap_or_default();
+    let (plain_activity, steps, attention) = describe(Provider::Codex, &observation, state);
 
     Agent {
         id: row.id.clone(),
@@ -364,12 +371,17 @@ fn to_agent(
         bot: names.bot,
         nickname,
         state,
+        status: state.as_status().to_string(),
         current_activity: current_activity(state, last_event, last_text, quiet_secs),
-        recent_log: c
-            .rollout
-            .as_ref()
-            .map(|r| r.log.clone())
-            .unwrap_or_default(),
+        plain_activity,
+        steps,
+        attention,
+        recent_log: crate::phrase::activity_log(
+            c.rollout
+                .as_ref()
+                .map(|r| r.log.clone())
+                .unwrap_or_default(),
+        ),
         tokens: tokens(row, c.rollout.as_ref()),
         model: row
             .model
@@ -408,7 +420,9 @@ fn tokens(row: &ThreadRow, rollout: Option<&RolloutSummary>) -> Tokens {
             context_window: u.context_window,
             last_turn_input: u.last_turn_input,
             source: TokenSource::Rollout,
-        },
+            new_tokens: 0,
+        }
+        .finish(),
         None => Tokens {
             cached_input: 0,
             uncached_input: 0,
@@ -422,6 +436,8 @@ fn tokens(row: &ThreadRow, rollout: Option<&RolloutSummary>) -> Tokens {
             } else {
                 TokenSource::None
             },
-        },
+            new_tokens: 0,
+        }
+        .finish(),
     }
 }

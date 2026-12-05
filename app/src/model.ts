@@ -19,6 +19,8 @@ export interface FeedSnapshot {
   error: string | null;
   retry_at_ms: number | null;
   summary: Summary | null;
+  /** Set while a drop is inside the quiet window, so the last screen stays up. */
+  reconnecting?: boolean;
 }
 
 /** Mirrors `config::Config` in src-tauri/src/config.rs. */
@@ -50,6 +52,16 @@ export function childrenOf(s: Summary, id: string): Agent[] {
   return s.agents.filter((a) => a.parent_id === id).sort(byStart);
 }
 
+/**
+ * On Main: working, thinking, an error, or needs-you.
+ * Idle and finished runs sleep. An error or a needs-you bot never sleeps.
+ */
+export function isAwake(a: Agent): boolean {
+  if (a.attention === "needs_you" || a.attention === "error") return true;
+  if (a.state === "error" || a.state === "working" || a.state === "thinking") return true;
+  return false;
+}
+
 export function bots(s: Summary): BotView[] {
   const ids = new Set(s.agents.map((a) => a.id));
   const tops = s.agents.filter((a) => !a.parent_id || !ids.has(a.parent_id));
@@ -75,6 +87,32 @@ export function bots(s: Summary): BotView[] {
   return out.sort(
     (a, b) => PRIORITY[a.lead.state] - PRIORITY[b.lead.state] || b.lead.last_activity_ms - a.lead.last_activity_ms,
   );
+}
+
+function awakeRank(agent: Agent): number {
+  if (agent.attention === "needs_you") return 0;
+  if (agent.state === "error" || agent.attention === "error") return 1;
+  return 2;
+}
+
+/** Every working bot, needs-you and errors first, then the longest-running. Everyone else sleeps. */
+export function splitBots(s: Summary, now = Date.now()): { awake: BotView[]; asleep: BotView[] } {
+  const all = bots(s);
+  const awake = all.filter((bot) => isAwake(bot.lead));
+  const asleep = all.filter((bot) => !isAwake(bot.lead));
+  const ran = (bot: BotView) => onTask(bot.lead.started_at, now) ?? -1;
+  awake.sort(
+    (a, b) => awakeRank(a.lead) - awakeRank(b.lead) || ran(b) - ran(a) || a.bot.localeCompare(b.bot),
+  );
+  asleep.sort((a, b) => b.lead.last_activity_ms - a.lead.last_activity_ms || a.bot.localeCompare(b.bot));
+  return { awake, asleep };
+}
+
+export function onTask(started: string | undefined, now: number): number | null {
+  if (!started) return null;
+  const at = Date.parse(started);
+  if (!Number.isFinite(at)) return null;
+  return Math.max(0, Math.floor((now - at) / 60000));
 }
 
 /** One row per provider that recorded a limit window. No row means the tool did not record one. */

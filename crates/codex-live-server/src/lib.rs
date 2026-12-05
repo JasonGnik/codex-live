@@ -13,6 +13,7 @@ pub mod config;
 pub mod db;
 pub mod events;
 pub mod naming;
+pub mod phrase;
 pub mod procfs;
 pub mod redact;
 pub mod rollout;

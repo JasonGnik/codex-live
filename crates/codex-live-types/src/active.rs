@@ -40,7 +40,7 @@ pub fn active_ids(agents: &[Agent], now_ms: i64, window_ms: i64) -> HashSet<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AgentState, Liveness, Provider, TokenSource, Tokens};
+    use crate::{AgentState, Attention, Liveness, Provider, TokenSource, Tokens};
 
     fn agent(id: &str, parent: Option<&str>, pid: Option<u32>, age_ms: i64) -> Agent {
         Agent {
@@ -52,7 +52,11 @@ mod tests {
             bot: "Career Agent".into(),
             nickname: None,
             state: AgentState::Done,
+            status: AgentState::Done.as_status().into(),
             current_activity: "finished".into(),
+            plain_activity: "Finished".into(),
+            steps: vec![],
+            attention: Attention::Finished,
             recent_log: vec![],
             tokens: Tokens {
                 cached_input: 0,
@@ -63,6 +67,7 @@ mod tests {
                 context_window: None,
                 last_turn_input: None,
                 source: TokenSource::None,
+                new_tokens: 0,
             },
             model: None,
             started_at: "2026-12-04T21:00:00Z".into(),

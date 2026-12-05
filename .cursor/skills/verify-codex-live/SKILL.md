@@ -25,7 +25,7 @@ node .cursor/skills/verify-codex-live/verify.mjs launch --server binary --sample
 
 `mock` runs `app/scripts/mock-server.mjs`. `demo` is the six-bot cast. `down` returns HTTP 503 on every route. `merged` starts that cast plus a second mock (`--laptop`) and points the bridge at both. `binary` runs `target/debug/codex-live-server` after `cargo build -p codex-live-server`. `fixtures` uses an empty proc directory. `fixtures-live` uses a fake `/proc` with one `codex exec`, which is how `samples/summary.fixtures-live.json` was produced. `stale` uses that empty proc and moves `NOW_MS` forward one hour, so every fixture session is outside the active window and still inside 24 hours. `mixed` points the same binary at the Codex fixtures plus `fixtures/claude`, `fixtures/gemini`, and `fixtures/grok`.
 
-Launch picks three free loopback ports and prints them. It also starts the feed bridge and Vite. The webview is the real `app/src` modules. Vite aliases `@tauri-apps/api/core` and `@tauri-apps/api/event` to `.cursor/skills/verify-codex-live/ipc-shim.mjs`, which talks only to the bridge. The bridge subscribes to `<server>/events?delta=true&active=true` until SHOW RECENT is pressed, then `<server>/events?delta=true`. It folds `delta` events and publishes `FeedSnapshot`s. Ready means `/health` is ok (or 503 for `--sample down`), the bridge status is `live` or `offline` to match, and the popup URL returns 200.
+Launch picks three free loopback ports and prints them. It also starts the feed bridge and Vite. The webview is the real `app/src` modules. Vite aliases `@tauri-apps/api/core` and `@tauri-apps/api/event` to `.cursor/skills/verify-codex-live/ipc-shim.mjs`, which talks only to the bridge. The bridge subscribes to `<server>/events?delta=true` for the full window. The popup keeps Main awake-only. It folds `delta` events and publishes `FeedSnapshot`s. Ready means `/health` is ok (or 503 for `--sample down`), the bridge status is `live` or `offline` to match, and the popup URL returns 200.
 
 If `app/node_modules` or the skill's `playwright-core` install is missing, launch installs it. The popup needs `/usr/bin/google-chrome`.
 
@@ -65,6 +65,7 @@ node .cursor/skills/verify-codex-live/verify.mjs drive servers
 node .cursor/skills/verify-codex-live/verify.mjs drive builds
 node .cursor/skills/verify-codex-live/verify.mjs drive active
 node .cursor/skills/verify-codex-live/verify.mjs drive widget
+node .cursor/skills/verify-codex-live/verify.mjs drive device
 ```
 
 Each feature file says which launch makes every one of its ids PASS. The script prints `PASS`, `SKIP`, or `FAIL` and the observed text. Exit 0 means every applicable check passed. Exit 1 means a check failed. Exit 2 means the current instance matches none of that feature's checks.

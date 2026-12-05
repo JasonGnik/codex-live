@@ -7,7 +7,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Where an agent's session came from. One parser per variant. A missing install is omitted
 /// from the feed, not reported as an error.
@@ -18,6 +18,36 @@ pub enum Provider {
     Claude,
     Gemini,
     Grok,
+}
+
+/// What the pet should call out for this agent. `none` is quiet.
+///
+/// `finished`, `error`, and `needs_you` are the only values that raise an alert.
+/// The client acknowledges an alert locally; the server keeps reporting the fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Attention {
+    #[default]
+    None,
+    Finished,
+    Error,
+    NeedsYou,
+}
+
+/// Where a plan or checklist item sits. Providers that do not record a plan send no steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Done,
+    Current,
+    Todo,
+}
+
+/// One checklist line. `label` is a short redacted step, never a prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Step {
+    pub label: String,
+    pub status: StepStatus,
 }
 
 /// What the agent is doing right now, derived from rollout events plus process liveness.
@@ -34,6 +64,19 @@ pub enum AgentState {
     Done,
     /// Ended with an error event or an aborted turn.
     Error,
+}
+
+impl AgentState {
+    /// The status word a row shows, including a sub-agent's own row.
+    pub fn as_status(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Thinking => "thinking",
+            Self::Idle => "idle",
+            Self::Done => "done",
+            Self::Error => "error",
+        }
+    }
 }
 
 /// Coarse recency bucket from the spec's live/active rule; independent of [`AgentState`].
@@ -67,6 +110,23 @@ pub enum LogKind {
     Complete,
     Aborted,
     Error,
+    /// The run began. The client prints "Starting up…".
+    Start,
+    Read,
+    Edit,
+    Write,
+    Run,
+    Lint,
+    Fix,
+    Retry,
+    Spawn,
+    OpenPr,
+    Search,
+    Deploy,
+    Plan,
+    Finish,
+    /// Waiting on a person. The client prints "Needs you: {text}".
+    Ask,
 }
 
 /// One redacted, truncated line of agent activity. Never contains prompt or instruction text.
@@ -106,6 +166,21 @@ pub struct Tokens {
     /// Input tokens of the most recent model call (context fill).
     pub last_turn_input: Option<u64>,
     pub source: TokenSource,
+    /// This run's new tokens: uncached input plus output. Cached input is not included.
+    /// Zero when `source` is not `rollout`, because a database total does not split cache.
+    pub new_tokens: u64,
+}
+
+impl Tokens {
+    /// Fill `new_tokens` from the split. A non-rollout source stays at zero.
+    pub fn finish(mut self) -> Self {
+        self.new_tokens = if self.source == TokenSource::Rollout {
+            self.uncached_input.saturating_add(self.output)
+        } else {
+            0
+        };
+        self
+    }
 }
 
 /// One normalized agent (top-level session or sub-agent).
@@ -127,8 +202,20 @@ pub struct Agent {
     /// Sub-agent nickname (e.g. "Epicurus"); null for top-level sessions.
     pub nickname: Option<String>,
     pub state: AgentState,
-    /// One short line describing what the agent is doing.
+    /// `working`, `thinking`, `idle`, `done`, or `error`. Present on sub-agents too.
+    pub status: String,
+    /// One short line describing what the agent is doing. May include a redacted command.
     pub current_activity: String,
+    /// One plain-English line from the latest event (`Running tests`, `Editing feed.rs`).
+    /// Never a prompt, a secret, or the raw command. Falls back to a state word.
+    #[serde(default)]
+    pub plain_activity: String,
+    /// Plan or checklist items, newest plan wins. Empty when this provider recorded none.
+    #[serde(default)]
+    pub steps: Vec<Step>,
+    /// Finished, failed, or waiting on a person. `none` otherwise.
+    #[serde(default)]
+    pub attention: Attention,
     /// Up to 20 redacted entries, newest last.
     pub recent_log: Vec<LogEntry>,
     pub tokens: Tokens,
@@ -340,6 +427,14 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&LogKind::ToolResult).unwrap(),
             "\"tool_result\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Attention::NeedsYou).unwrap(),
+            "\"needs_you\""
+        );
+        assert_eq!(
+            serde_json::to_string(&StepStatus::Current).unwrap(),
+            "\"current\""
         );
     }
 }
