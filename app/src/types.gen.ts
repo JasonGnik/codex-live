@@ -8,12 +8,12 @@
  */
 export type Liveness = "inactive" | "live" | "recent";
 /**
- * Where an agent's session came from. Only `codex` is implemented today.
+ * Where an agent's session came from. One parser per variant. A missing install is omitted from the feed, not reported as an error.
  *
  * This interface was referenced by `CodexLiveFeed`'s JSON-Schema
  * via the `definition` "Provider".
  */
-export type Provider = "codex";
+export type Provider = "codex" | "claude" | "gemini" | "grok";
 /**
  * This interface was referenced by `CodexLiveFeed`'s JSON-Schema
  * via the `definition` "LogKind".
@@ -75,7 +75,10 @@ export interface Summary {
   bots: BotSummary[];
   counts: Counts;
   processes: ProcessInfo[];
-  rate_limits?: RateLimits | null;
+  /**
+   * One entry per provider account that actually records a limit window. Empty when none do. Counts only — never a price. Cached tokens are not folded into a spend figure.
+   */
+  rate_limits: RateLimits[];
   schema_version: number;
   sources: SourceStatus[];
   /**
@@ -102,6 +105,10 @@ export interface Agent {
    */
   bot: string;
   children: string[];
+  /**
+   * Hex color from the user's folder map, when they set one. Defaults have no color.
+   */
+  color?: string | null;
   /**
    * One short line describing what the agent is doing.
    */
@@ -136,6 +143,10 @@ export interface Agent {
    * Up to 20 redacted entries, newest last.
    */
   recent_log: LogEntry[];
+  /**
+   * Host of the codex-live server this agent was read from. Set when a client merges more than one server. A single server leaves it unset.
+   */
+  server?: string | null;
   /**
    * ISO-8601 UTC.
    */
@@ -321,7 +332,10 @@ export interface SummaryDelta {
   bots: BotSummary[];
   counts: Counts;
   processes: ProcessInfo[];
-  rate_limits?: RateLimits | null;
+  /**
+   * Replaces the previous list. Same shape as [`Summary::rate_limits`].
+   */
+  rate_limits: RateLimits[];
   /**
    * Ids of agents no longer present.
    */

@@ -44,3 +44,6 @@ Each feature file starts with an H1 and one paragraph of user-visible behavior, 
 - [Offline](./offline.md) covers the unreachable server screen and Retry.
 - [Settings](./settings.md) covers the server URL list.
 - [Reduced motion](./motion.md) covers `prefers-reduced-motion`.
+- [Providers](./providers.md) covers Claude Code, Gemini CLI, and Grok Build beside Codex, and a weekly limit only where one was recorded.
+- [Servers](./servers.md) covers two server URLs merged into one playground, with each agent tagged by its host.
+- [Builds](./builds.md) covers the three-OS test matrix and the tag bundles for the server and the popup.

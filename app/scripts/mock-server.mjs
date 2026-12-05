@@ -11,12 +11,13 @@ const { values: opt } = parseArgs({
     file: { type: "string", default: new URL("../../samples/summary.fixtures-live.json", import.meta.url).pathname },
     port: { type: "string", default: "8787" },
     demo: { type: "boolean", default: false },
+    laptop: { type: "boolean", default: false },
     down: { type: "boolean", default: false },
   },
 });
 
 const clients = new Set();
-let summary = opt.demo ? demo(0) : JSON.parse(readFileSync(opt.file, "utf8"));
+let summary = opt.laptop ? laptop() : opt.demo ? demo(0) : JSON.parse(readFileSync(opt.file, "utf8"));
 
 function push() {
   const frame = `event: summary\ndata: ${JSON.stringify(summary)}\n\n`;
@@ -127,11 +128,34 @@ function demo(step) {
   const reset = { epoch: Math.floor(now / 1000) + 2 * 86400 + 17 * 3600, iso: "" };
   reset.iso = new Date(reset.epoch * 1000).toISOString();
   return {
-    schema_version: 1, updated_at: iso(now), updated_at_ms: now,
+    schema_version: 2, updated_at: iso(now), updated_at_ms: now,
     weekly_limit_percent: 62, weekly_reset_at: reset,
-    rate_limits: { provider: "codex", plan_type: "pro", observed_at: iso(now), weekly: { used_percent: 62, window_minutes: 10080, resets_at: reset }, five_hour: null, credits: null },
+    rate_limits: [{ provider: "codex", plan_type: "pro", observed_at: iso(now), weekly: { used_percent: 62, window_minutes: 10080, resets_at: reset }, five_hour: null, credits: null }],
     counts: { agents: agents.length, threads_total: agents.length, live: agents.filter((a) => a.liveness === "live").length, recent: 0, by_state: { working: by("working"), thinking: by("thinking"), idle: by("idle"), done: by("done"), error: by("error") } },
     bots: botsList, processes: [], agents,
     sources: [{ provider: "codex", ok: true, process_scan: true, error: null }],
+  };
+}
+
+/** A second machine: one Claude session and no usage-limit window. */
+function laptop() {
+  const now = Date.now();
+  const iso = (ms) => new Date(ms).toISOString();
+  const agent = {
+    id: "laptop-field", parent_id: null, provider: "claude", bot: "Field Kit", nickname: null,
+    state: "thinking", current_activity: "reasoning",
+    recent_log: [{ ts: iso(now - 4000), kind: "reasoning", text: "reasoning" }],
+    tokens: { cached_input: 100, uncached_input: 20, output: 8, reasoning: 2, total: 128, context_window: null, last_turn_input: 120, source: "rollout" },
+    model: "claude-sonnet-4-5", started_at: iso(now - 60e3), ended_at: null,
+    liveness: "live", pid: 7, cwd: "/workspace/field-kit", worktree: null, reasoning_effort: null,
+    git_branch: null, agent_path: null, depth: 0, children: [],
+    last_activity_at: iso(now - 4000), last_activity_ms: now - 4000,
+  };
+  return {
+    schema_version: 2, updated_at: iso(now), updated_at_ms: now,
+    weekly_limit_percent: null, weekly_reset_at: null, rate_limits: [],
+    counts: { agents: 1, threads_total: 1, live: 1, recent: 0, by_state: { working: 0, thinking: 1, idle: 0, done: 0, error: 0 } },
+    bots: [{ bot: "Field Kit", agents: 1, live: 1 }], processes: [], agents: [agent],
+    sources: [{ provider: "claude", ok: true, process_scan: true, error: null }],
   };
 }

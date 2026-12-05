@@ -1,8 +1,39 @@
+use crate::naming::BotMap;
+use crate::source::claude::ClaudeSource;
 use crate::source::codex::CodexSource;
-use crate::source::SnapshotRequest;
+use crate::source::gemini::GeminiSource;
+use crate::source::grok::GrokSource;
+use crate::source::{SessionSource, SnapshotRequest};
 use clap::Parser;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+
+fn home_dir() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn default_codex_home() -> PathBuf {
+    home_dir().join(".codex")
+}
+
+fn default_claude_dir() -> PathBuf {
+    home_dir().join(".claude")
+}
+
+fn default_gemini_dir() -> PathBuf {
+    home_dir().join(".gemini")
+}
+
+fn default_grok_home() -> PathBuf {
+    home_dir().join(".grok")
+}
+
+fn default_bots_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| home_dir().join(".config"))
+        .join("codex-live")
+        .join("bots.json")
+}
 
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -11,8 +42,20 @@ use std::path::PathBuf;
     about = "Read-only JSON/SSE feed of local Codex sessions"
 )]
 pub struct Config {
-    #[arg(long, env = "CODEX_HOME", default_value = "/home/box/.codex")]
+    #[arg(long, env = "CODEX_HOME", default_value_os_t = default_codex_home())]
     pub codex_home: PathBuf,
+    /// Claude Code home. Sessions are `<dir>/projects/**/*.jsonl`.
+    #[arg(long, env = "CLAUDE_DIR", default_value_os_t = default_claude_dir())]
+    pub claude_dir: PathBuf,
+    /// Gemini CLI home. Chats are `<dir>/tmp/**/chats/`.
+    #[arg(long, env = "GEMINI_DIR", default_value_os_t = default_gemini_dir())]
+    pub gemini_dir: PathBuf,
+    /// Grok Build home. Sessions are `<dir>/sessions/`.
+    #[arg(long, env = "GROK_HOME", default_value_os_t = default_grok_home())]
+    pub grok_home: PathBuf,
+    /// Folder → `{name, color}` overlay. Missing file keeps the built-in names.
+    #[arg(long, env = "BOTS_PATH", default_value_os_t = default_bots_path())]
+    pub bots_path: PathBuf,
     #[arg(long, env = "WORKSPACE", default_value = "/workspace")]
     pub workspace: PathBuf,
     #[arg(
@@ -62,7 +105,33 @@ pub struct Overrides {
 }
 
 impl Config {
-    pub fn codex_source(&self) -> CodexSource {
+    pub fn sources(&self) -> Vec<Box<dyn SessionSource>> {
+        let bots = BotMap::load(&self.bots_path);
+        let proc = Some(self.proc_root.clone());
+        vec![
+            Box::new(self.codex_source(bots.clone())),
+            Box::new(ClaudeSource {
+                root: self.claude_dir.clone(),
+                workspace: self.workspace.clone(),
+                proc_root: proc.clone(),
+                bots: bots.clone(),
+            }),
+            Box::new(GeminiSource {
+                root: self.gemini_dir.clone(),
+                workspace: self.workspace.clone(),
+                proc_root: proc.clone(),
+                bots: bots.clone(),
+            }),
+            Box::new(GrokSource {
+                root: self.grok_home.clone(),
+                workspace: self.workspace.clone(),
+                proc_root: proc,
+                bots,
+            }),
+        ]
+    }
+
+    pub fn codex_source(&self, bots: BotMap) -> CodexSource {
         CodexSource {
             db_path: self
                 .db_path
@@ -75,6 +144,7 @@ impl Config {
             workspace: self.workspace.clone(),
             runs_dir: self.runs_dir.clone(),
             proc_root: Some(self.proc_root.clone()),
+            bots,
         }
     }
 

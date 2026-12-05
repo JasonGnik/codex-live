@@ -142,6 +142,8 @@ function cell(b: BotView, span: number, ctx: Ctx): string {
     `<svg class="tethers" width="${W}" height="${g.h}">${tethers}</svg>${pulses}` +
     `<div class="parent" style="left:${cx - g.S / 2}px;top:${g.top}px">${character(b.sprite, g.S, st)}</div>` +
     minis +
+    `<div class="prov px"><span class="dim">${esc(b.provider.toUpperCase())}</span>` +
+    `${b.lead.server ? `<span class="dim"> ${esc(b.lead.server)}</span>` : ""}</div>` +
     `<div class="pname px" style="top:${base}px">${esc(b.bot.toUpperCase())}</div>` +
     `<div class="center" style="top:${base + 14}px">${tag(st, c)}</div>` +
     `<div class="center" style="top:${base + 36}px">${tokread(b.lead, c, 100)}</div>` +
@@ -157,9 +159,11 @@ export function mainView(snap: FeedSnapshot, ctx: Ctx): Sections {
   const sp = spans(list.length);
   const t = totals(s);
   const arena: Sections = {};
-  list.forEach((b, i) => (arena[`cell:${b.bot}:${sp[i]}`] = cell(b, sp[i], ctx)));
+  list.forEach((b, i) => (arena[`cell:${b.provider}:${b.bot}:${sp[i]}`] = cell(b, sp[i], ctx)));
+  const hosts = [...new Set(s.agents.map((a) => a.server).filter((host): host is string => !!host))];
   return {
     top: topbar(snap, false),
+    ...(hosts.length > 1 ? { hosts: `<div class="servers dim small">${hosts.map((host) => esc(host)).join(" · ")}</div>` } : {}),
     limits: limitRows(s),
     ...(list.length ? arena : { empty: `<div class="empty dim">No agents in the last 24 hours.</div>` }),
     footer:
@@ -295,7 +299,9 @@ export function drillView(snap: FeedSnapshot, id: string): Sections | null {
   if (!a) return null;
   const sprite = spriteFor(a.bot);
   const subs = childrenOf(s, a.id);
-  const sessions = a.parent_id ? [] : bots(s).find((b) => b.bot === a.bot)?.sessions ?? [];
+  const sessions = a.parent_id
+    ? []
+    : bots(s).find((b) => b.bot === a.bot && b.provider === a.provider)?.sessions ?? [];
   const title = a.parent_id ? `${a.bot} / ${displayName(a)}` : a.bot;
   return {
     top: topbar(snap, true),
@@ -334,7 +340,7 @@ export function settingsView(snap: FeedSnapshot, servers: string[], error: strin
     top: topbar(snap, true),
     // Separate sections so feed updates never reset the textarea while it's being edited.
     form:
-      `<div class="settings"><div class="sechead"><span class="px">SERVERS</span><span class="dim small">one URL per line · first one is streamed</span></div>` +
+      `<div class="settings"><div class="sechead"><span class="px">SERVERS</span><span class="dim small">one URL per line · merged into one view</span></div>` +
       `<textarea id="servers" spellcheck="false" rows="4">${esc(servers.join("\n"))}</textarea></div>`,
     error: `<div class="settings err small">${esc(error)}</div>`,
     status:

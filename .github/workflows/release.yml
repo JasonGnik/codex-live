@@ -1,0 +1,114 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  server:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary: codex-live-server
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            binary: codex-live-server
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            binary: codex-live-server
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: codex-live-server.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the server
+        run: cargo build --release --target ${{ matrix.target }} -p codex-live-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codex-live-server-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/${{ matrix.binary }}
+
+  popup:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+            artifacts: app/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+            artifacts: app/src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: msi,nsis
+            artifacts: |
+              app/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+              app/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
+            artifacts: |
+              app/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
+              app/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri -> target
+      - name: Linux bundle libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+      - name: Build unsigned popup bundles
+        working-directory: app
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codex-live-popup-${{ matrix.target }}
+          if-no-files-found: error
+          path: ${{ matrix.artifacts }}
+
+  release:
+    needs: [server, popup]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: false
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/**/*
+          draft: false
+          prerelease: false
+          generate_release_notes: true

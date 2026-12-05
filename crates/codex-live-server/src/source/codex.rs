@@ -1,8 +1,8 @@
 //! Codex CLI source: `state_5.sqlite` threads + rollout tails + `/proc` liveness.
 
-use super::{SessionSource, SnapshotRequest, SourceHealth, SourceSnapshot};
+use super::{absent, SessionSource, SnapshotRequest, SourceHealth, SourceSnapshot};
 use crate::db::{self, DbSnapshot, ThreadRow};
-use crate::naming::bot_name;
+use crate::naming::BotMap;
 use crate::procfs::{self, ProcScan};
 use crate::redact::clean;
 use crate::rollout::{self, RolloutSummary};
@@ -20,6 +20,7 @@ pub struct CodexSource {
     pub runs_dir: PathBuf,
     /// `None` disables the process scan (treated like a non-Linux host).
     pub proc_root: Option<PathBuf>,
+    pub bots: BotMap,
 }
 
 impl CodexSource {
@@ -52,13 +53,37 @@ impl SessionSource for CodexSource {
     }
 
     fn snapshot(&self, req: &SnapshotRequest) -> SourceSnapshot {
+        if !self.installed() {
+            return absent(Provider::Codex);
+        }
         let procs = self.scan_processes();
         match db::read_snapshot(&self.db_path) {
-            Ok(db) => assemble(&db, &procs, req, &self.workspace, &|row: &ThreadRow| {
-                self.resolve_rollout(&row.rollout_path)
-                    .and_then(|p| rollout::read_rollout(&p).ok())
-            }),
+            Ok(db) => assemble(
+                &db,
+                &procs,
+                req,
+                &self.workspace,
+                &self.bots,
+                &|row: &ThreadRow| {
+                    self.resolve_rollout(&row.rollout_path)
+                        .and_then(|p| rollout::read_rollout(&p).ok())
+                },
+            ),
+            Err(_) if !self.db_path.exists() => SourceSnapshot {
+                present: true,
+                agents: Vec::new(),
+                threads_total: 0,
+                rate_limits: None,
+                processes: process_infos(&procs),
+                status: SourceStatus {
+                    provider: Provider::Codex,
+                    ok: true,
+                    process_scan: procs.available,
+                    error: None,
+                },
+            },
             Err(e) => SourceSnapshot {
+                present: true,
                 agents: Vec::new(),
                 threads_total: 0,
                 rate_limits: None,
@@ -74,14 +99,25 @@ impl SessionSource for CodexSource {
     }
 
     fn health(&self) -> SourceHealth {
+        let present = self.installed();
         SourceHealth {
-            store_readable: db::is_readable(&self.db_path),
+            present,
+            store_readable: !self.db_path.exists() || db::is_readable(&self.db_path),
             sessions_dir: self.sessions_dir.is_dir(),
             process_scan: self
                 .proc_root
                 .as_deref()
-                .is_some_and(|r| r.join("self").exists() || r.join("1").exists()),
+                .is_some_and(crate::procfs::proc_readable),
         }
+    }
+}
+
+impl CodexSource {
+    fn installed(&self) -> bool {
+        self.db_path.is_file()
+            || self.sessions_dir.is_dir()
+            || self.db_path.parent().is_some_and(|p| p.is_dir())
+            || self.sessions_dir.parent().is_some_and(|p| p.is_dir())
     }
 }
 
@@ -115,6 +151,7 @@ pub fn assemble(
     procs: &ProcScan,
     req: &SnapshotRequest,
     workspace: &Path,
+    bots: &BotMap,
     read_rollout: &dyn Fn(&ThreadRow) -> Option<RolloutSummary>,
 ) -> SourceSnapshot {
     let now = req.now_ms;
@@ -203,6 +240,7 @@ pub fn assemble(
                 c,
                 req,
                 workspace,
+                bots,
                 children.remove(&c.row.id).unwrap_or_default(),
             )
         })
@@ -220,6 +258,7 @@ pub fn assemble(
         .map(|r| (r.at_ms, r.limits.clone()));
 
     SourceSnapshot {
+        present: true,
         agents,
         threads_total: db.threads.len() as u32,
         rate_limits,
@@ -281,10 +320,11 @@ fn to_agent(
     c: &Candidate,
     req: &SnapshotRequest,
     workspace: &Path,
+    bots: &BotMap,
     children: Vec<String>,
 ) -> Agent {
     let row = c.row;
-    let names = bot_name(&row.cwd, workspace);
+    let names = bots.resolve(&row.cwd, workspace);
     let quiet_secs = (req.now_ms - c.last_activity_ms).max(0) / 1000;
     let last_event = c.rollout.as_ref().map_or(LastEvent::None, |r| r.last_event);
     let state = derive_state(StateInput {
@@ -319,6 +359,8 @@ fn to_agent(
         id: row.id.clone(),
         parent_id: c.parent_id.clone(),
         provider: Provider::Codex,
+        color: names.color,
+        server: None,
         bot: names.bot,
         nickname,
         state,

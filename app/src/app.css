@@ -89,7 +89,8 @@ i {
 .cell:hover { border-color: #4a5168; }
 .cell-err { border-color: var(--red); }
 .tethers { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-.parent, .sub, .sublab, .pname, .center, .pulse, .spawnbadge-once, .more { position: absolute; }
+.parent, .sub, .sublab, .pname, .prov, .center, .pulse, .spawnbadge-once, .more { position: absolute; }
+.prov { left: 6px; right: 6px; top: 3px; font-size: 7px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pname { left: 0; right: 0; text-align: center; font-size: 7px; }
 .center { left: 0; right: 0; display: flex; justify-content: center; }
 .sub { cursor: pointer; transform-origin: 50% 50%; }

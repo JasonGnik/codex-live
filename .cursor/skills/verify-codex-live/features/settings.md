@@ -1,12 +1,12 @@
 # Settings
 
-Settings is the list of server URLs. The first URL is the one the popup streams. Blank lines and duplicates are dropped, a trailing slash is removed, and a non-http URL is refused without leaving the screen.
+Settings is the list of server URLs. Every URL is merged into one playground. The LIVE badge names the first URL. Blank lines and duplicates are dropped, a trailing slash is removed, and a non-http URL is refused without leaving the screen.
 
 ## Sub-features
 
 - `settings-reject` keeps the editor open and shows the error for an empty list and for `ftp://files.example`.
 - `settings-quit` shows QUIT CODEX LIVE. The drive does not press it.
-- `settings-save` saves a trimmed, de-duplicated list, streams the first URL, then restores the original list.
+- `settings-save` saves a trimmed, de-duplicated list. The LIVE badge names the first URL. The drive then restores the original list.
 
 ## How to get to it (user POV)
 

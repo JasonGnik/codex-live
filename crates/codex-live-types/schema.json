@@ -55,6 +55,13 @@
             "type": "string"
           }
         },
+        "color": {
+          "description": "Hex color from the user's folder map, when they set one. Defaults have no color.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "current_activity": {
           "description": "One short line describing what the agent is doing.",
           "type": "string"
@@ -137,6 +144,13 @@
           "items": {
             "$ref": "#/definitions/LogEntry"
           }
+        },
+        "server": {
+          "description": "Host of the codex-live server this agent was read from. Set when a client merges more than one server. A single server leaves it unset.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "started_at": {
           "description": "ISO-8601 UTC.",
@@ -408,10 +422,13 @@
       }
     },
     "Provider": {
-      "description": "Where an agent's session came from. Only `codex` is implemented today.",
+      "description": "Where an agent's session came from. One parser per variant. A missing install is omitted from the feed, not reported as an error.",
       "type": "string",
       "enum": [
-        "codex"
+        "codex",
+        "claude",
+        "gemini",
+        "grok"
       ]
     },
     "RateLimits": {
@@ -567,6 +584,7 @@
         "bots",
         "counts",
         "processes",
+        "rate_limits",
         "schema_version",
         "sources",
         "updated_at",
@@ -596,14 +614,11 @@
           }
         },
         "rate_limits": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/RateLimits"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "description": "One entry per provider account that actually records a limit window. Empty when none do. Counts only — never a price. Cached tokens are not folded into a spend figure.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RateLimits"
+          }
         },
         "schema_version": {
           "type": "integer",
@@ -651,6 +666,7 @@
         "bots",
         "counts",
         "processes",
+        "rate_limits",
         "removed",
         "schema_version",
         "sources",
@@ -675,14 +691,11 @@
           }
         },
         "rate_limits": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/RateLimits"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "description": "Replaces the previous list. Same shape as [`Summary::rate_limits`].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RateLimits"
+          }
         },
         "removed": {
           "description": "Ids of agents no longer present.",

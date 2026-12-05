@@ -9,7 +9,6 @@ use codex_live_server::summary::build_summary;
 use codex_live_types::{AgentState, Liveness, Summary, TokenSource};
 use http_body_util::BodyExt;
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 
@@ -30,6 +29,7 @@ fn source(proc_root: Option<PathBuf>, sessions: Option<PathBuf>) -> CodexSource 
         workspace: PathBuf::from("/workspace"),
         runs_dir: PathBuf::from("/nonexistent/runs"),
         proc_root,
+        bots: codex_live_server::naming::BotMap::defaults(),
     }
 }
 
@@ -54,7 +54,9 @@ fn empty_proc() -> tempfile::TempDir {
 }
 
 /// Fake /proc with one `codex exec` holding the parent's rollout and Epicurus' writer lock.
+#[cfg(unix)]
 fn fake_proc() -> tempfile::TempDir {
+    use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
     let p = root.path().join("4242");
     fs::create_dir_all(p.join("fd")).unwrap();
@@ -102,7 +104,11 @@ fn fixtures_summary_counts_and_rate_limits() {
     let reset = s.weekly_reset_at.as_ref().unwrap();
     assert_eq!(reset.epoch, 1_796_895_398);
     assert_eq!(reset.iso, "2026-12-10T09:36:38Z");
-    let rl = s.rate_limits.as_ref().unwrap();
+    let rl = s
+        .rate_limits
+        .iter()
+        .find(|r| r.provider == codex_live_types::Provider::Codex)
+        .unwrap();
     assert_eq!(rl.observed_at, "2026-12-04T21:49:53.755Z");
     assert_eq!(rl.plan_type.as_deref(), Some("prolite"));
     assert!(rl.five_hour.is_none());
@@ -157,6 +163,7 @@ fn fixtures_tokens_and_names() {
     assert_eq!(none.tokens.source, TokenSource::None);
 }
 
+#[cfg(unix)]
 #[test]
 fn fd_liveness_from_fake_proc() {
     let proc = fake_proc();
@@ -187,6 +194,7 @@ fn no_proc_falls_back_to_recent_activity() {
     assert_eq!(agent(&s, EPICURUS).liveness, Liveness::Recent);
 }
 
+#[cfg(unix)]
 #[test]
 fn pending_tool_call_makes_agent_working_end_to_end() {
     let sessions = tempfile::tempdir().unwrap();
@@ -214,6 +222,7 @@ fn pending_tool_call_makes_agent_working_end_to_end() {
     assert!(!serde_json::to_string(&s).unwrap().contains("abc123"));
 }
 
+#[cfg(unix)]
 #[test]
 fn output_never_contains_forbidden_fields() {
     let proc = fake_proc();
@@ -289,6 +298,7 @@ async fn next_frame(body: &mut Body, wait: std::time::Duration) -> Option<String
     Some(String::from_utf8(frame.into_data().ok()?.to_vec()).unwrap())
 }
 
+#[cfg(unix)]
 async fn sse_only_sends_on_change(query: &str, change_event: &str) -> String {
     use std::time::{Duration, Instant};
     let sessions = tempfile::tempdir().unwrap();
@@ -363,6 +373,7 @@ async fn sse_only_sends_on_change(query: &str, change_event: &str) -> String {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn events_full_mode_sends_only_on_change() {
     let data = sse_only_sends_on_change("", "summary").await;
@@ -371,6 +382,7 @@ async fn events_full_mode_sends_only_on_change() {
     assert_eq!(s.agents.len(), 12);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn events_delta_mode_sends_only_changed_agents() {
     let data = sse_only_sends_on_change("?delta=true", "delta").await;
@@ -385,17 +397,18 @@ async fn events_delta_mode_sends_only_changed_agents() {
 #[test]
 fn committed_samples_are_current() {
     let proc = empty_proc();
-    let live = fake_proc();
-    let samples = [
-        (
-            "samples/summary.fixtures.json",
-            summarize(source(Some(proc.path().into()), None)),
-        ),
-        (
+    let mut samples = vec![(
+        "samples/summary.fixtures.json",
+        summarize(source(Some(proc.path().into()), None)),
+    )];
+    #[cfg(unix)]
+    {
+        let live = fake_proc();
+        samples.push((
             "samples/summary.fixtures-live.json",
             summarize(source(Some(live.path().into()), None)),
-        ),
-    ];
+        ));
+    }
     for (rel, summary) in samples {
         let path = repo().join(rel);
         let generated = serde_json::to_string_pretty(&summary).unwrap() + "\n";

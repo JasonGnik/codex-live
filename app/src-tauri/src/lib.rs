@@ -50,7 +50,7 @@ fn feed_snapshot(state: State<AppState>) -> feed::FeedSnapshot {
 
 #[tauri::command]
 fn retry_now(state: State<AppState>) {
-    state.retry.notify_one();
+    state.retry.notify_waiters();
 }
 
 #[tauri::command]

@@ -50,8 +50,8 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
         tokio::task::spawn_blocking(move || sources.iter().map(|s| s.health()).collect::<Vec<_>>())
             .await
             .unwrap_or_default();
-    let all =
-        |f: fn(&crate::source::SourceHealth) -> bool| !checks.is_empty() && checks.iter().all(f);
+    let present: Vec<_> = checks.iter().filter(|h| h.present).collect();
+    let all = |f: fn(&crate::source::SourceHealth) -> bool| present.iter().all(|h| f(h));
     let db_readable = all(|h| h.store_readable);
     Json(Health {
         ok: db_readable,

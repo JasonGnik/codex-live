@@ -3,9 +3,18 @@ import { spriteFor, type Sprite } from "./sprites";
 import { PRIORITY } from "./states";
 import type { Agent, Provider, Summary } from "./types.gen";
 
+/** Mirrors `feed::ServerLink` in src-tauri/src/feed.rs. */
+export interface ServerLink {
+  url: string;
+  label: string;
+  status: "connecting" | "live" | "offline";
+  error: string | null;
+}
+
 /** Mirrors `feed::FeedSnapshot` in src-tauri/src/feed.rs. */
 export interface FeedSnapshot {
   server: string;
+  links?: ServerLink[];
   status: "connecting" | "live" | "offline";
   error: string | null;
   retry_at_ms: number | null;
@@ -19,6 +28,7 @@ export interface Config {
 
 export interface BotView {
   bot: string;
+  provider: Provider;
   sprite: Sprite;
   /** The session the playground shows: newest live top-level session, else newest. */
   lead: Agent;
@@ -44,24 +54,47 @@ export function bots(s: Summary): BotView[] {
   const ids = new Set(s.agents.map((a) => a.id));
   const tops = s.agents.filter((a) => !a.parent_id || !ids.has(a.parent_id));
   const groups = new Map<string, Agent[]>();
-  for (const a of tops) groups.set(a.bot, [...(groups.get(a.bot) ?? []), a]);
+  for (const a of tops) {
+    const key = `${a.provider}\0${a.bot}`;
+    groups.set(key, [...(groups.get(key) ?? []), a]);
+  }
   const out: BotView[] = [];
-  for (const [bot, sessions] of groups) {
+  for (const sessions of groups.values()) {
     const lead = sessions.find((a) => a.liveness === "live") ?? sessions[0];
-    out.push({ bot, sprite: spriteFor(bot), lead, subs: childrenOf(s, lead.id), sessions });
+    const base = spriteFor(lead.bot);
+    const sprite = lead.color ? { ...base, color: lead.color } : base;
+    out.push({
+      bot: lead.bot,
+      provider: lead.provider,
+      sprite,
+      lead,
+      subs: childrenOf(s, lead.id),
+      sessions,
+    });
   }
   return out.sort(
     (a, b) => PRIORITY[a.lead.state] - PRIORITY[b.lead.state] || b.lead.last_activity_ms - a.lead.last_activity_ms,
   );
 }
 
-/** One entry per provider; only Codex reports limits today. */
+/** One row per provider that recorded a limit window. No row means the tool did not record one. */
 export function limits(s: Summary): Limit[] {
-  const rl = s.rate_limits;
-  const weekly = rl?.weekly;
-  const percent = weekly?.used_percent ?? s.weekly_limit_percent ?? null;
-  const resets = weekly?.resets_at ?? s.weekly_reset_at ?? null;
-  return [{ provider: rl?.provider ?? "codex", percent, resetsAtMs: resets ? resets.epoch * 1000 : null }];
+  const rows = s.rate_limits ?? [];
+  const recorded = rows.flatMap((rl) => {
+    if (!rl.weekly) return [];
+    return [{
+      provider: rl.provider,
+      percent: rl.weekly.used_percent,
+      resetsAtMs: rl.weekly.resets_at ? rl.weekly.resets_at.epoch * 1000 : null,
+    }];
+  });
+  if (recorded.length || rows.length) return recorded;
+  if (s.weekly_limit_percent == null && !s.weekly_reset_at) return [];
+  return [{
+    provider: "codex",
+    percent: s.weekly_limit_percent ?? null,
+    resetsAtMs: s.weekly_reset_at ? s.weekly_reset_at.epoch * 1000 : null,
+  }];
 }
 
 export function totals(s: Summary) {

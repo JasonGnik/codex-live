@@ -1,8 +1,12 @@
-//! codex-live-server: read-only JSON/SSE feed of local agent sessions.
+//! codex-live-server: read-only JSON/SSE feed of local coding-agent sessions.
 //!
-//! Layout: edges (`db`, `rollout`, `procfs`, `redact`) parse and sanitize raw inputs into typed
-//! data; core (`state`, `naming`, `source::codex::assemble`, `summary`) works only on typed data;
-//! `api` serves it.
+//! Data flow: each `source::*` parser reads one provider's files and emits [`codex_live_types::Agent`]s.
+//! `summary` merges those snapshots into one [`codex_live_types::Summary`]. `api` serves it.
+//! The popup merges summaries from more than one server; parsers never see that.
+//!
+//! Layout: edges (`db`, `rollout`, `procfs`, `redact`, `source::{claude,gemini,grok}`) parse raw
+//! inputs into typed data; core (`state`, `naming`, `source::codex::assemble`, `source::finish`,
+//! `summary`) works only on typed data.
 
 pub mod api;
 pub mod config;
