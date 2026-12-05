@@ -280,6 +280,7 @@ pub struct Health {
     pub version: String,
 }
 
+pub mod active;
 pub mod merge;
 
 /// JSON Schema for every wire type, as committed in `schema.json`.

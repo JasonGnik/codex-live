@@ -20,6 +20,8 @@ export interface Ctx {
   now: number;
   /** When each agent id was first seen by this window (ms); missing on the very first render. */
   seen: Map<string, number>;
+  /** Off by default. On asks the server for the last 24 hours instead of active agents. */
+  recent: boolean;
 }
 
 // ---- shared chrome
@@ -165,11 +167,17 @@ export function mainView(snap: FeedSnapshot, ctx: Ctx): Sections {
     top: topbar(snap, false),
     ...(hosts.length > 1 ? { hosts: `<div class="servers dim small">${hosts.map((host) => esc(host)).join(" · ")}</div>` } : {}),
     limits: limitRows(s),
-    ...(list.length ? arena : { empty: `<div class="empty dim">No agents in the last 24 hours.</div>` }),
+    ...(list.length ? arena : { empty: emptyScene(ctx.recent) }),
     footer:
-      `<div class="footer soft">${t.agents} AGENT${t.agents === 1 ? "" : "S"} · ${t.subs} SUB-AGENT${t.subs === 1 ? "" : "S"} · ${commas(t.tokens)} TOK` +
-      `<span class="dim"> · updated ${clock(s.updated_at)}</span></div>`,
+      `<div class="footer"><span class="soft">${t.agents} AGENT${t.agents === 1 ? "" : "S"} · ${t.subs} SUB-AGENT${t.subs === 1 ? "" : "S"} · ${commas(t.tokens)} TOK` +
+      `<span class="dim"> · updated ${clock(s.updated_at)}</span></span>` +
+      `<button type="button" class="recent${ctx.recent ? " on" : ""}" data-act="recent" aria-pressed="${ctx.recent}">SHOW RECENT</button></div>`,
   };
+}
+
+function emptyScene(recent: boolean): string {
+  if (recent) return `<div class="empty dim">No agents in the last 24 hours.</div>`;
+  return `<div class="scene"><div class="ground"></div><p class="calm px">No bots working right now</p></div>`;
 }
 
 // ---- drill-in

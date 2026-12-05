@@ -1,0 +1,104 @@
+//! One definition of "working right now".
+//!
+//! An agent is active when a process check found it (`pid` is set) or its
+//! session was written within `window_ms`. Every sub-agent of an active parent
+//! is active too, including grandchildren. Callers that want the last day pass
+//! the full summary instead of filtering.
+
+use std::collections::HashSet;
+
+use crate::Agent;
+
+/// Ids that should appear in an active-only view.
+pub fn active_ids(agents: &[Agent], now_ms: i64, window_ms: i64) -> HashSet<String> {
+    let window_ms = window_ms.max(0);
+    let mut ids: HashSet<String> = agents
+        .iter()
+        .filter(|agent| {
+            agent.pid.is_some() || now_ms.saturating_sub(agent.last_activity_ms) <= window_ms
+        })
+        .map(|agent| agent.id.clone())
+        .collect();
+    // Descendants follow the parent. A stale child of a live parent stays;
+    // a stale parent is not revived by a child.
+    loop {
+        let before = ids.len();
+        for agent in agents {
+            if let Some(parent) = &agent.parent_id {
+                if ids.contains(parent) {
+                    ids.insert(agent.id.clone());
+                }
+            }
+        }
+        if ids.len() == before {
+            break;
+        }
+    }
+    ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AgentState, Liveness, Provider, TokenSource, Tokens};
+
+    fn agent(id: &str, parent: Option<&str>, pid: Option<u32>, age_ms: i64) -> Agent {
+        Agent {
+            id: id.into(),
+            parent_id: parent.map(str::to_string),
+            provider: Provider::Codex,
+            color: None,
+            server: None,
+            bot: "Career Agent".into(),
+            nickname: None,
+            state: AgentState::Done,
+            current_activity: "finished".into(),
+            recent_log: vec![],
+            tokens: Tokens {
+                cached_input: 0,
+                uncached_input: 0,
+                output: 0,
+                reasoning: 0,
+                total: 0,
+                context_window: None,
+                last_turn_input: None,
+                source: TokenSource::None,
+            },
+            model: None,
+            started_at: "2026-12-04T21:00:00Z".into(),
+            ended_at: None,
+            liveness: if pid.is_some() {
+                Liveness::Live
+            } else {
+                Liveness::Inactive
+            },
+            pid,
+            cwd: "/workspace/career-agent".into(),
+            worktree: None,
+            reasoning_effort: None,
+            git_branch: None,
+            agent_path: None,
+            depth: u32::from(parent.is_some()),
+            children: vec![],
+            last_activity_at: "2026-12-04T21:50:00Z".into(),
+            last_activity_ms: 1_000_000 - age_ms,
+        }
+    }
+
+    #[test]
+    fn process_or_fresh_window_plus_descendants() {
+        let now = 1_000_000;
+        let agents = vec![
+            agent("live", None, Some(4242), 10 * 60_000),
+            agent("fresh", None, None, 30_000),
+            agent("stale", None, None, 5 * 60_000),
+            agent("child", Some("live"), None, 5 * 60_000),
+            agent("grandchild", Some("child"), None, 5 * 60_000),
+        ];
+        let ids = active_ids(&agents, now, 120_000);
+        for id in ["live", "fresh", "child", "grandchild"] {
+            assert!(ids.contains(id), "{id}");
+        }
+        assert!(!ids.contains("stale"));
+    }
+}

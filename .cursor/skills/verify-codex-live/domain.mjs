@@ -2,7 +2,7 @@
 // The shell in verify.mjs and the feed bridge call these. They do not re-check them.
 
 /** @typedef {"mock" | "binary"} ServerKind */
-/** @typedef {"demo" | "fixtures" | "fixtures-live" | "down" | "mixed" | "merged"} Sample */
+/** @typedef {"demo" | "fixtures" | "fixtures-live" | "stale" | "down" | "mixed" | "merged"} Sample */
 /** @typedef {"connecting" | "live" | "offline"} FeedStatus */
 
 /**

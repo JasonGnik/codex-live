@@ -295,6 +295,34 @@ async fn http_health_summary_and_events() {
     let _: Summary = serde_json::from_str(data).unwrap();
 }
 
+#[tokio::test]
+async fn active_query_keeps_the_live_tree_and_the_weekly_limit() {
+    let proc = empty_proc();
+    let state = http_state(proc.path());
+    let (_, _, full_body) = get(state.clone(), "/summary").await;
+    let full: Summary = serde_json::from_str(&full_body).unwrap();
+    let (_, _, body) = get(state.clone(), "/summary?active=true").await;
+    let active: Summary = serde_json::from_str(&body).unwrap();
+    let mut ids: Vec<_> = active.agents.iter().map(|a| a.id.as_str()).collect();
+    ids.sort_unstable();
+    let mut want = vec![PARENT, HELMHOLTZ, EPICURUS];
+    want.sort_unstable();
+    assert_eq!(ids, want, "fresh parent, its children, and nobody stale");
+    assert!(full.agents.len() > active.agents.len());
+    assert!(full.agents.iter().any(|a| a.bot == "Redwood RAG"));
+    assert!(active.agents.iter().all(|a| a.bot != "Redwood RAG"));
+    assert_eq!(active.weekly_limit_percent, full.weekly_limit_percent);
+    assert!(active.weekly_limit_percent.is_some());
+    assert_eq!(active.counts.threads_total, full.counts.threads_total);
+    assert_eq!(active.counts.agents as usize, active.agents.len());
+    assert_eq!(active.rate_limits, full.rate_limits);
+
+    let (_, _, chunk) = get(state, "/events?active=true").await;
+    let data = chunk.trim_start_matches("event: summary\ndata: ").trim();
+    let streamed: Summary = serde_json::from_str(data).unwrap();
+    assert_eq!(streamed.agents.len(), active.agents.len());
+}
+
 #[cfg(unix)]
 async fn next_frame(body: &mut Body, wait: std::time::Duration) -> Option<String> {
     let frame = tokio::time::timeout(wait, body.frame()).await.ok()??.ok()?;

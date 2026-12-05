@@ -2,8 +2,9 @@
 
 use crate::source::{SessionSource, SnapshotRequest};
 use crate::time::iso_from_ms;
-use codex_live_types::{AgentState, BotSummary, Counts, Liveness, Summary, SCHEMA_VERSION};
-use std::collections::BTreeMap;
+use codex_live_types::active::active_ids;
+use codex_live_types::{Agent, AgentState, BotSummary, Counts, Liveness, Summary, SCHEMA_VERSION};
+use std::collections::{BTreeMap, HashSet};
 
 pub fn build_summary(sources: &[Box<dyn SessionSource>], req: &SnapshotRequest) -> Summary {
     let mut agents = Vec::new();
@@ -36,13 +37,57 @@ pub fn build_summary(sources: &[Box<dyn SessionSource>], req: &SnapshotRequest) 
             .then_with(|| a.id.cmp(&b.id))
     });
 
+    let (counts, bots) = fill_counts(&agents, threads_total);
+
+    let mut rate_limits: Vec<_> = limits.into_iter().map(|(_, limit)| limit).collect();
+    rate_limits.sort_by_key(|limit| limit.provider as u8);
+    let weekly = rate.as_ref().and_then(|(_, r)| r.weekly.as_ref());
+    Summary {
+        schema_version: SCHEMA_VERSION,
+        updated_at: iso_from_ms(req.now_ms),
+        updated_at_ms: req.now_ms,
+        weekly_limit_percent: weekly.map(|w| w.used_percent),
+        weekly_reset_at: weekly.and_then(|w| w.resets_at.clone()),
+        rate_limits,
+        counts,
+        bots,
+        processes,
+        agents,
+        sources: statuses,
+    }
+}
+
+/// Drops agents that are not working right now. Rate limits, weekly usage, and
+/// source health stay, so the header still shows the account limit.
+pub fn restrict_active(mut summary: Summary, now_ms: i64, window_ms: i64) -> Summary {
+    let ids = active_ids(&summary.agents, now_ms, window_ms);
+    summary.agents.retain(|agent| ids.contains(&agent.id));
+    for agent in &mut summary.agents {
+        agent.children.retain(|id| ids.contains(id));
+    }
+    let threads_total = summary.counts.threads_total;
+    let (counts, bots) = fill_counts(&summary.agents, threads_total);
+    summary.counts = counts;
+    summary.bots = bots;
+    let pids: HashSet<u32> = summary
+        .agents
+        .iter()
+        .filter_map(|agent| agent.pid)
+        .collect();
+    summary
+        .processes
+        .retain(|process| pids.contains(&process.pid));
+    summary
+}
+
+fn fill_counts(agents: &[Agent], threads_total: u32) -> (Counts, Vec<BotSummary>) {
     let mut counts = Counts {
         agents: agents.len() as u32,
         threads_total,
         ..Counts::default()
     };
     let mut bots: BTreeMap<String, BotSummary> = BTreeMap::new();
-    for a in &agents {
+    for a in agents {
         let s = &mut counts.by_state;
         match a.state {
             AgentState::Working => s.working += 1,
@@ -64,21 +109,5 @@ pub fn build_summary(sources: &[Box<dyn SessionSource>], req: &SnapshotRequest) 
     }
     let mut bots: Vec<BotSummary> = bots.into_values().collect();
     bots.sort_by(|a, b| b.live.cmp(&a.live).then_with(|| a.bot.cmp(&b.bot)));
-
-    let mut rate_limits: Vec<_> = limits.into_iter().map(|(_, limit)| limit).collect();
-    rate_limits.sort_by_key(|limit| limit.provider as u8);
-    let weekly = rate.as_ref().and_then(|(_, r)| r.weekly.as_ref());
-    Summary {
-        schema_version: SCHEMA_VERSION,
-        updated_at: iso_from_ms(req.now_ms),
-        updated_at_ms: req.now_ms,
-        weekly_limit_percent: weekly.map(|w| w.used_percent),
-        weekly_reset_at: weekly.and_then(|w| w.resets_at.clone()),
-        rate_limits,
-        counts,
-        bots,
-        processes,
-        agents,
-        sources: statuses,
-    }
+    (counts, bots)
 }

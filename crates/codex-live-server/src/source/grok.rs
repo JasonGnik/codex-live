@@ -186,7 +186,7 @@ fn parse_session(dir: &Path, group_cwd: Option<&str>) -> Option<Observed> {
         model,
         git_branch: None,
         started_ms: if started == 0 { last } else { started },
-        last_activity_ms: last.max(mtime.unwrap_or(0)),
+        last_activity_ms: last,
         mtime_ms: mtime,
         last_event,
         last_text,

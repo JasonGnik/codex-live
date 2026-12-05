@@ -126,8 +126,16 @@ i {
 .tokread .dim { font-size: 8px; letter-spacing: 1px; margin-left: 4px; }
 .tokbar { display: flex; height: 3px; overflow: hidden; }
 .tokbar i { flex: none; height: 100%; }
-.footer { font-size: 9px; margin-top: 4px; }
+.footer { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 9px; margin-top: 4px; }
+.recent {
+  flex: none; border: 1px solid var(--line); color: var(--dim); background: none;
+  font: 8px var(--fp); letter-spacing: 0.5px; padding: 3px 6px;
+}
+.recent.on { color: var(--txt); border-color: var(--txt); }
 .empty { padding: 40px 0; text-align: center; }
+.scene { position: relative; height: 176px; background: var(--panel); border: 1px solid var(--line); }
+.scene .ground { top: 140px; }
+.scene .calm { position: absolute; left: 0; right: 0; top: 64px; text-align: center; color: var(--soft); }
 
 /* drill-in */
 .stage { position: relative; height: 152px; background: var(--panel); border: 1px solid var(--line); }

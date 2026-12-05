@@ -80,6 +80,9 @@ pub struct Config {
     pub recent_secs: i64,
     #[arg(long, env = "IDLE_SECS", default_value_t = 120)]
     pub idle_secs: i64,
+    /// A session this fresh counts as active when no process check matched.
+    #[arg(long, env = "ACTIVE_SECS", default_value_t = 120)]
+    pub active_secs: i64,
     #[arg(long, env = "SUBAGENT_LIVE_SECS", default_value_t = 120)]
     pub subagent_live_secs: i64,
     #[arg(long, env = "EVENTS_INTERVAL_MS", default_value_t = 2000)]
@@ -100,6 +103,11 @@ pub struct Overrides {
     pub window_hours: Option<f64>,
     pub recent_secs: Option<i64>,
     pub idle_secs: Option<i64>,
+    /// `?active=true` keeps agents that are working right now.
+    /// Absent or false returns the full window so other clients can debug.
+    pub active: Option<bool>,
+    /// Override [`Config::active_secs`] for this request.
+    pub active_secs: Option<i64>,
     /// `/events` only: send `delta` events after the first full `summary`.
     pub delta: Option<bool>,
 }

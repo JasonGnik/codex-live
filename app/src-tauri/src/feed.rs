@@ -197,13 +197,23 @@ fn publish(app: &AppHandle, shared: &Shared, snap: FeedSnapshot) {
 
 /// Streams until the connection fails. Pushes each good summary on `tx`.
 /// Returns whether any summary arrived, plus the error.
+fn events_url(server: &str, recent: bool) -> String {
+    // Active is the default. Show recent asks for the server's full window.
+    if recent {
+        format!("{server}/events?delta=true")
+    } else {
+        format!("{server}/events?delta=true&active=true")
+    }
+}
+
 async fn stream(
     client: &reqwest::Client,
     server: &str,
+    recent: bool,
     tx: &tokio::sync::mpsc::Sender<LinkState>,
     held: &mut Option<Summary>,
 ) -> (bool, String) {
-    let url = format!("{server}/events?delta=true");
+    let url = events_url(server, recent);
     let resp = match client
         .get(&url)
         .header("accept", "text/event-stream")
@@ -266,6 +276,7 @@ async fn stream(
 async fn follow(
     client: reqwest::Client,
     url: String,
+    recent: bool,
     tx: tokio::sync::mpsc::Sender<LinkState>,
     retry: Arc<Notify>,
 ) {
@@ -285,7 +296,7 @@ async fn follow(
         {
             return;
         }
-        let (got, error) = stream(&client, &url, &tx, &mut summary).await;
+        let (got, error) = stream(&client, &url, recent, &tx, &mut summary).await;
         if got {
             backoff = Duration::from_secs(1);
         }
@@ -314,6 +325,7 @@ async fn follow(
 pub async fn run(
     app: AppHandle,
     mut servers: watch::Receiver<Vec<String>>,
+    mut recent: watch::Receiver<bool>,
     retry: Arc<Notify>,
     shared: Shared,
 ) {
@@ -324,11 +336,16 @@ pub async fn run(
         .user_agent(concat!("codex-live-app/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("http client");
+    let mut held: Vec<LinkState> = Vec::new();
     loop {
         let list = servers.borrow_and_update().clone();
+        let show_recent = *recent.borrow_and_update();
         if list.is_empty() {
             publish(&app, &shared, initial(""));
-            let _ = servers.changed().await;
+            tokio::select! {
+                _ = servers.changed() => {}
+                _ = recent.changed() => {}
+            }
             continue;
         }
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
@@ -339,15 +356,25 @@ pub async fn run(
             let retry = retry.clone();
             let url = url.clone();
             tasks.push(tokio::spawn(async move {
-                follow(client, url, tx, retry).await;
+                follow(client, url, show_recent, tx, retry).await;
             }));
         }
         drop(tx);
-        let mut states: Vec<LinkState> = list.iter().map(|url| LinkState::connecting(url)).collect();
+        let mut states: Vec<LinkState> = list
+            .iter()
+            .map(|url| {
+                let mut link = LinkState::connecting(url);
+                if let Some(prev) = held.iter().find(|state| state.url == *url) {
+                    link.summary = prev.summary.clone();
+                }
+                link
+            })
+            .collect();
         publish(&app, &shared, snapshot_from(&states));
         loop {
             tokio::select! {
                 _ = servers.changed() => break,
+                _ = recent.changed() => break,
                 msg = rx.recv() => {
                     let Some(msg) = msg else { break };
                     if let Some(slot) = states.iter_mut().find(|s| s.url == msg.url) {
@@ -357,6 +384,7 @@ pub async fn run(
                 }
             }
         }
+        held = states;
         for task in tasks {
             task.abort();
         }

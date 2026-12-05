@@ -20,8 +20,10 @@ const clients = new Set();
 let summary = opt.laptop ? laptop() : opt.demo ? demo(0) : JSON.parse(readFileSync(opt.file, "utf8"));
 
 function push() {
-  const frame = `event: summary\ndata: ${JSON.stringify(summary)}\n\n`;
-  for (const res of clients) res.write(frame);
+  for (const client of clients) {
+    const body = client.active ? applyActive(summary) : summary;
+    client.res.write(`event: summary\ndata: ${JSON.stringify(body)}\n\n`);
+  }
 }
 
 if (opt.demo) {
@@ -35,7 +37,10 @@ if (opt.demo) {
 }
 
 createServer((req, res) => {
-  const path = new URL(req.url, "http://x").pathname;
+  const url = new URL(req.url, "http://x");
+  const path = url.pathname;
+  const active = url.searchParams.get("active") === "true";
+  const body = () => JSON.stringify(active ? applyActive(summary) : summary);
   if (opt.down) return res.writeHead(503).end("mock server is down");
   if (path === "/health") {
     res.writeHead(200, { "content-type": "application/json" });
@@ -43,18 +48,62 @@ createServer((req, res) => {
   }
   if (path === "/summary") {
     res.writeHead(200, { "content-type": "application/json" });
-    return res.end(JSON.stringify(summary));
+    return res.end(body());
   }
   if (path === "/events") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-    res.write(`event: summary\ndata: ${JSON.stringify(summary)}\n\n`);
-    clients.add(res);
+    res.write(`event: summary\ndata: ${body()}\n\n`);
+    const client = { res, active };
+    clients.add(client);
     const keepalive = setInterval(() => res.write(": keepalive\n\n"), 15000);
-    req.on("close", () => (clients.delete(res), clearInterval(keepalive)));
+    req.on("close", () => (clients.delete(client), clearInterval(keepalive)));
     return;
   }
   res.writeHead(404).end();
 }).listen(Number(opt.port), "127.0.0.1", () => console.log(`mock codex-live on http://127.0.0.1:${opt.port}`));
+
+// Same predicate as crates/codex-live-types/src/active.rs: a live pid, or a session
+// written within 120s, plus every sub-agent of an active parent.
+function applyActive(summary, windowMs = 120_000) {
+  const now = summary.updated_at_ms;
+  const ids = new Set();
+  for (const agent of summary.agents) {
+    if (agent.pid != null || now - agent.last_activity_ms <= windowMs) ids.add(agent.id);
+  }
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const agent of summary.agents) {
+      if (agent.parent_id && ids.has(agent.parent_id) && !ids.has(agent.id)) {
+        ids.add(agent.id);
+        grew = true;
+      }
+    }
+  }
+  const agents = summary.agents
+    .filter((agent) => ids.has(agent.id))
+    .map((agent) => ({ ...agent, children: (agent.children ?? []).filter((id) => ids.has(id)) }));
+  const by = (state) => agents.filter((agent) => agent.state === state).length;
+  const names = [...new Set(agents.map((agent) => agent.bot))];
+  const pids = new Set(agents.map((agent) => agent.pid).filter((pid) => pid != null));
+  return {
+    ...summary,
+    agents,
+    bots: names.map((bot) => ({
+      bot,
+      agents: agents.filter((agent) => agent.bot === bot).length,
+      live: agents.filter((agent) => agent.bot === bot && agent.liveness === "live").length,
+    })),
+    processes: (summary.processes ?? []).filter((process) => pids.has(process.pid)),
+    counts: {
+      ...summary.counts,
+      agents: agents.length,
+      live: agents.filter((agent) => agent.liveness === "live").length,
+      recent: agents.filter((agent) => agent.liveness === "recent").length,
+      by_state: { working: by("working"), thinking: by("thinking"), idle: by("idle"), done: by("done"), error: by("error") },
+    },
+  };
+}
 
 // ---- demo data: Design Studio's sample cast, shaped like a real Summary. Not real usage.
 
@@ -116,8 +165,10 @@ function demo(step) {
   const redwood = agent("demo-redwood", "Redwood RAG", "thinking", [842100, 61300, 22410, 9870]);
   sub(redwood, 1, "indexer", "working", 301400, 0);
   agent("demo-kc", "Kardashev Clock", "idle", [476000, 39500, 14300, 7700]);
-  agent("demo-music", "Music Makers", "done", [310400, 24100, 8900, 3200]);
-  agent("demo-smb", "SMB Outreach", "error", [198600, 17800, 6100, 2050]);
+  const quiet = now - 30 * 60e3;
+  const asleep = { last_activity_at: iso(quiet), last_activity_ms: quiet, liveness: "inactive", pid: null, ended_at: iso(quiet) };
+  agent("demo-music", "Music Makers", "done", [310400, 24100, 8900, 3200], asleep);
+  agent("demo-smb", "SMB Outreach", "error", [198600, 17800, 6100, 2050], asleep);
   agent("demo-owl", "Night Owl", "idle", [0, 0, 0, 0], { tokens: { cached_input: 0, uncached_input: 0, output: 0, reasoning: 0, total: 96000, context_window: null, last_turn_input: null, source: "db_total" } });
 
   agents.sort((a, b) => b.last_activity_ms - a.last_activity_ms || a.id.localeCompare(b.id));

@@ -39,6 +39,15 @@ pub fn finish(
     workspace: &Path,
     proc_available: bool,
 ) -> Vec<Agent> {
+    // A fresh checkout stamps files after a pinned clock. That mtime is not
+    // the session being updated. Codex already drops those; do the same here.
+    for row in &mut rows {
+        match row.mtime_ms {
+            Some(m) if m > req.now_ms => row.mtime_ms = None,
+            Some(m) if m > 0 => row.last_activity_ms = row.last_activity_ms.max(m),
+            _ => {}
+        }
+    }
     if !proc_available {
         for row in &mut rows {
             if req.now_ms.saturating_sub(row.last_activity_ms) <= req.subagent_live_ms {

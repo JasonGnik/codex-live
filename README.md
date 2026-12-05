@@ -53,6 +53,8 @@ Put Access on the hostname before you rely on it. The popup then uses that `http
 
 The popup is a Tauri window. On macOS it sits in the menu bar. Windows and Linux get a normal window. It does not talk to the agents. It subscribes to one or more codex-live servers and merges them. Each cell shows the provider. When two servers are connected, each cell also shows the host it came from (a Grok Bot box plus a laptop, for example).
 
+By default the popup asks for `/events?delta=true&active=true` and shows only bots that are working right now. A bot with no active agent is absent. An agent is active when its process is alive, or its session was updated within 120 seconds (`ACTIVE_SECS`), or it is a sub-agent of an active parent. `SHOW RECENT` asks for the full 24-hour window. `GET /summary` without `active=true` still returns that full window. The footer counts the agents in the response. The weekly limit stays in the header either way. When nothing is active the playground shows "No bots working right now".
+
 Tag releases (`.github/workflows/release.yml`) publish unsigned builds:
 
 | Desktop | Popup | Server binary |

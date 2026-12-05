@@ -3,7 +3,7 @@
 use crate::config::{Config, Overrides};
 use crate::events::{ChangeTracker, FeedEvent};
 use crate::source::SessionSource;
-use crate::summary::build_summary;
+use crate::summary::{build_summary, restrict_active};
 use axum::extract::{Query, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::get;
@@ -30,9 +30,18 @@ impl AppState {
 
     pub async fn summary(&self, o: Overrides) -> Summary {
         let state = self.clone();
-        tokio::task::spawn_blocking(move || build_summary(&state.sources, &state.config.request(o)))
-            .await
-            .expect("summary task panicked")
+        tokio::task::spawn_blocking(move || {
+            let req = state.config.request(o);
+            let summary = build_summary(&state.sources, &req);
+            if o.active == Some(true) {
+                let window = o.active_secs.unwrap_or(state.config.active_secs).max(0) * 1000;
+                restrict_active(summary, req.now_ms, window)
+            } else {
+                summary
+            }
+        })
+        .await
+        .expect("summary task panicked")
     }
 }
 

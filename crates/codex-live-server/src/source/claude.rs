@@ -208,7 +208,6 @@ fn parse_file(path: &Path) -> Option<Observed> {
         return None;
     }
     let mtime = mtime_ms(path).filter(|m| *m > 0);
-    let last_activity = acc.last.max(mtime.unwrap_or(0));
     Some(Observed {
         id: acc.id,
         parent_id: acc.parent,
@@ -217,7 +216,7 @@ fn parse_file(path: &Path) -> Option<Observed> {
         model: acc.model,
         git_branch: acc.branch,
         started_ms: acc.started.unwrap_or(acc.last),
-        last_activity_ms: last_activity,
+        last_activity_ms: acc.last,
         mtime_ms: mtime,
         last_event: acc.last_event,
         last_text: acc.last_text,

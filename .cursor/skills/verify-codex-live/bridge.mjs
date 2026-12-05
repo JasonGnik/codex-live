@@ -117,8 +117,14 @@ function bump() {
   poke();
 }
 
+let recent = false;
+
+function eventsPath() {
+  return recent ? "/events?delta=true" : "/events?delta=true&active=true";
+}
+
 async function stream(server, signal, onSummary) {
-  const res = await fetch(`${server}/events?delta=true`, {
+  const res = await fetch(`${server}${eventsPath()}`, {
     headers: { accept: "text/event-stream" },
     signal,
   });
@@ -273,6 +279,14 @@ createServer((req, res) => {
       if (cmd === "quit") {
         quit = true;
         return send(res, 200, { result: null });
+      }
+      if (cmd === "set_recent") {
+        const next = Boolean(args.recent);
+        if (next !== recent) {
+          recent = next;
+          bump();
+        }
+        return send(res, 200, { result: recent });
       }
       if (cmd === "set_servers") {
         try {

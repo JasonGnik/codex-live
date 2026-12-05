@@ -280,7 +280,7 @@ function assertNoInstance() {
 }
 
 async function launch({ server, sample, runId, evidence }) {
-  const allowed = { mock: ["demo", "down", "merged"], binary: ["fixtures", "fixtures-live", "mixed"] };
+  const allowed = { mock: ["demo", "down", "merged"], binary: ["fixtures", "fixtures-live", "stale", "mixed"] };
   if (!allowed[server]?.includes(sample)) {
     throw new Error(`--server ${server} does not run --sample ${sample}`);
   }
@@ -363,7 +363,7 @@ async function launch({ server, sample, runId, evidence }) {
         GEMINI_DIR: geminiDir,
         GROK_HOME: grokHome,
         BOTS_PATH: botsPath,
-        NOW_MS: String(NOW_MS),
+        NOW_MS: String(sample === "stale" ? NOW_MS + 3_600_000 : NOW_MS),
         EVENTS_INTERVAL_MS: "400",
         EVENTS_KEEPALIVE_SECS: "2",
       };
@@ -583,9 +583,10 @@ async function runAll() {
   const failed = [];
   const scenarios = [
     ["binary", "fixtures", ["feed", "builds"]],
-    ["binary", "fixtures-live", ["feed"]],
+    ["binary", "fixtures-live", ["feed", "active"]],
+    ["binary", "stale", ["active"]],
     ["binary", "mixed", ["providers"]],
-    ["mock", "demo", ["feed", "playground", "drill-in", "settings", "motion"]],
+    ["mock", "demo", ["feed", "playground", "drill-in", "settings", "motion", "active"]],
     ["mock", "merged", ["servers"]],
     ["mock", "down", ["offline"]],
   ];
@@ -636,7 +637,8 @@ async function checkHealth(ctx) {
   }
   if (ctx.instance.serverKind === "binary") {
     if (body.version !== "0.1.0") throw new Error(`version ${body.version}`);
-    if (body.now_ms !== NOW_MS) throw new Error(`now_ms ${body.now_ms}`);
+    const clock = ctx.instance.sample === "stale" ? NOW_MS + 3_600_000 : NOW_MS;
+    if (body.now_ms !== clock) throw new Error(`now_ms ${body.now_ms}`);
   } else if (body.version !== "mock") {
     throw new Error(`version ${body.version}`);
   }
@@ -839,13 +841,16 @@ async function checkNickname(ctx) {
 const TAGS = { working: "WORKING", thinking: "THINKING", idle: "IDLE", done: "DONE", error: "ERROR" };
 
 async function checkStates(ctx) {
-  for (const state of STATES) {
+  const shown = ["working", "thinking", "idle"];
+  for (const state of shown) {
     const tag = ctx.page.locator(`.tag.t-${state}`).first();
     await tag.waitFor({ timeout: 15000 });
     const text = await tag.innerText();
     if (!text.includes(TAGS[state])) throw new Error(`${state} tag shows ${JSON.stringify(text)}`);
   }
-  return STATES.map((state) => TAGS[state]).join(", ");
+  const hidden = await ctx.page.locator(".tag.t-done, .tag.t-error").count();
+  if (hidden) throw new Error("a done or error lead is on the default screen");
+  return shown.map((state) => TAGS[state]).join(", ");
 }
 
 async function checkSprites(ctx) {
@@ -855,8 +860,11 @@ async function checkSprites(ctx) {
   if (!info.length) throw new Error("no sprites");
   const bad = info.find((sprite) => sprite.box !== "0 0 12 12");
   if (bad) throw new Error(`viewBox ${bad.box}`);
-  for (const state of STATES) {
+  for (const state of ["working", "thinking", "idle", "done"]) {
     if (!info.some((sprite) => sprite.cls.split(/\s+/).includes(`st-${state}`))) throw new Error(`no st-${state} sprite`);
+  }
+  if (info.some((sprite) => sprite.cls.split(/\s+/).includes("st-error"))) {
+    throw new Error("an error sprite is on the default screen");
   }
   return `${info.length} sprites, each viewBox 0 0 12 12`;
 }
@@ -1134,10 +1142,13 @@ async function checkProviders(ctx) {
   }
   const music = got.body.agents.find((agent) => agent.provider === "gemini" && agent.bot === "Music Makers");
   if (!music || music.color !== "#11aa77") throw new Error(`music color ${music?.color}`);
-  for (const word of ["CODEX", "CLAUDE", "GEMINI", "GROK", "MUSIC MAKERS", "DYSON SWARM", "REDWOOD RAG"]) {
+  for (const word of ["CODEX", "GROK", "CAREER AGENT", "DYSON SWARM", "WEEKLY LIMIT"]) {
     await ctx.page.locator("#app", { hasText: word }).waitFor({ timeout: 15000 });
   }
   const text = await ctx.page.locator("#app").innerText();
+  for (const word of ["MUSIC MAKERS", "CLAUDE", "GEMINI", "REDWOOD RAG"]) {
+    if (text.includes(word)) throw new Error(`popup shows ${word}`);
+  }
   if (text.includes("CLAUDE WEEKLY") || text.includes("GEMINI WEEKLY") || text.includes("GROK WEEKLY")) {
     throw new Error(text);
   }
@@ -1174,6 +1185,73 @@ async function checkBuilds(ctx) {
   return "ubuntu, macos, windows tests; tag bundles for server and popup";
 }
 
+async function activeSummaryOf(instance) {
+  const got = await getJson(`${instance.serverUrl}/summary?active=true`);
+  if (got.status !== 200 || !got.body) throw new Error(`GET /summary?active=true -> ${got.status}`);
+  return got.body;
+}
+
+async function checkActiveOnly(ctx) {
+  const full = await summaryOf(ctx.instance);
+  const active = await activeSummaryOf(ctx.instance);
+  if (!full.body.agents.some((agent) => agent.bot === "Redwood RAG")) throw new Error("full summary has no Redwood RAG");
+  if (active.agents.some((agent) => agent.bot !== "Career Agent")) {
+    throw new Error(`active bots ${[...new Set(active.agents.map((agent) => agent.bot))].join(", ")}`);
+  }
+  if (active.agents.length < 2) throw new Error(`only ${active.agents.length} active agents`);
+  const lead = active.agents.find((agent) => !agent.parent_id);
+  if (!lead) throw new Error("no active top-level agent");
+  if (!active.agents.some((agent) => agent.parent_id === lead.id)) throw new Error("no sub-agent of the active parent");
+  if (active.weekly_limit_percent !== full.body.weekly_limit_percent) throw new Error("weekly limit changed");
+  if (active.counts.agents !== active.agents.length) throw new Error("counts.agents disagrees");
+  await ctx.page.locator(".pname", { hasText: "CAREER AGENT" }).waitFor({ timeout: 15000 });
+  const names = await ctx.page.locator(".pname").allInnerTexts();
+  if (names.length !== 1 || !names[0].includes("CAREER AGENT")) throw new Error(names.join(" | "));
+  const text = await ctx.page.locator("#app").innerText();
+  if (text.includes("REDWOOD")) throw new Error("popup shows Redwood RAG");
+  if (!text.includes("WEEKLY LIMIT")) throw new Error("weekly limit is not on the popup");
+  const subs = active.agents.filter((agent) => agent.parent_id).length;
+  const tops = active.agents.length - subs;
+  const footer = `${tops} AGENT${tops === 1 ? "" : "S"}`;
+  if (!text.includes(footer)) throw new Error(`footer missing ${footer} in ${text}`);
+  await capture(ctx.page, ctx.evidence, "active");
+  return `${active.agents.length} active of ${full.body.agents.length}; ${footer}`;
+}
+
+async function checkActiveEmpty(ctx) {
+  const full = await summaryOf(ctx.instance);
+  const active = await activeSummaryOf(ctx.instance);
+  if (!full.body.agents.length) throw new Error("full summary has no agents");
+  if (active.agents.length) throw new Error(`${active.agents.length} agents still active`);
+  if (typeof active.weekly_limit_percent !== "number") throw new Error("weekly limit dropped");
+  await ctx.page.locator(".scene", { hasText: "No bots working right now" }).waitFor({ timeout: 15000 });
+  const text = await ctx.page.locator("#app").innerText();
+  if (!text.includes("WEEKLY LIMIT")) throw new Error("weekly limit is not on the empty screen");
+  if (!text.includes("0 AGENTS")) throw new Error(text);
+  if (await ctx.page.locator(".pname").count()) throw new Error("a bot cell is on the empty screen");
+  await capture(ctx.page, ctx.evidence, "empty");
+  return `0 of ${full.body.agents.length} active; weekly ${active.weekly_limit_percent}%`;
+}
+
+async function checkActiveRecent(ctx) {
+  await ctx.page.locator(".pname", { hasText: "DYSON SWARM" }).waitFor({ timeout: 15000 });
+  const before = await ctx.page.locator("#app").innerText();
+  if (before.includes("MUSIC MAKERS") || before.includes("SMB OUTREACH")) {
+    throw new Error("a quiet bot is on the default screen");
+  }
+  const button = ctx.page.locator("[data-act=recent]");
+  if ((await button.getAttribute("aria-pressed")) !== "false") throw new Error("show recent starts on");
+  await button.click();
+  await ctx.page.locator(".pname", { hasText: "MUSIC MAKERS" }).waitFor({ timeout: 15000 });
+  await ctx.page.locator(".tag.t-done").first().waitFor({ timeout: 15000 });
+  await ctx.page.locator(".tag.t-error").first().waitFor({ timeout: 15000 });
+  if ((await button.getAttribute("aria-pressed")) !== "true") throw new Error("show recent did not press");
+  await capture(ctx.page, ctx.evidence, "recent");
+  await button.click();
+  await ctx.page.waitForFunction(() => !document.body.innerText.includes("MUSIC MAKERS"), null, { timeout: 15000 });
+  return "default hides Music Makers; show recent reveals the last 24h";
+}
+
 const notDown = (instance) => instance.sample !== "down";
 const codexSample = (instance) => ["demo", "fixtures", "fixtures-live"].includes(instance.sample);
 const demo = (instance) => instance.sample === "demo";
@@ -1183,6 +1261,7 @@ const fixtures = (instance) => instance.serverKind === "binary" && instance.samp
 const live = (instance) => instance.serverKind === "binary" && instance.sample === "fixtures-live";
 const mixed = (instance) => instance.sample === "mixed";
 const merged = (instance) => instance.sample === "merged";
+const staleSample = (instance) => instance.serverKind === "binary" && instance.sample === "stale";
 
 const CHECKS = [
   { feature: "feed", id: "feed-health", when: "--sample demo, fixtures, or fixtures-live", applies: notDown, browser: null, run: checkHealth },
@@ -1217,13 +1296,16 @@ const CHECKS = [
   { feature: "providers", id: "providers-mixed", when: "--server binary --sample mixed", applies: mixed, browser: "page", run: checkProviders },
   { feature: "servers", id: "servers-merged", when: "--server mock --sample merged", applies: merged, browser: "page", run: checkMerged },
   { feature: "builds", id: "builds-workflows", when: "--server binary --sample fixtures", applies: fixtures, browser: null, run: checkBuilds },
+  { feature: "active", id: "active-only", when: "--server binary --sample fixtures-live", applies: live, browser: "page", run: checkActiveOnly },
+  { feature: "active", id: "active-empty", when: "--server binary --sample stale", applies: staleSample, browser: "page", run: checkActiveEmpty },
+  { feature: "active", id: "active-recent", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkActiveRecent },
 ];
 
 const USAGE = `usage:
   node .cursor/skills/verify-codex-live/verify.mjs map
-  node .cursor/skills/verify-codex-live/verify.mjs launch --server mock|binary --sample demo|down|merged|fixtures|fixtures-live|mixed
+  node .cursor/skills/verify-codex-live/verify.mjs launch --server mock|binary --sample demo|down|merged|fixtures|fixtures-live|stale|mixed
   node .cursor/skills/verify-codex-live/verify.mjs doctor
-  node .cursor/skills/verify-codex-live/verify.mjs drive feed|playground|drill-in|offline|settings|motion|providers|servers|builds
+  node .cursor/skills/verify-codex-live/verify.mjs drive feed|playground|drill-in|offline|settings|motion|providers|servers|builds|active
   node .cursor/skills/verify-codex-live/verify.mjs cleanup
   node .cursor/skills/verify-codex-live/verify.mjs run`;
 

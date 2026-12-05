@@ -10,7 +10,7 @@ The surfaces are the read-only feed (`GET /health`, `GET /summary`, `GET /events
 - `node .cursor/skills/verify-codex-live/verify.mjs launch` starts one server, one feed bridge, and the popup webview. It refuses to start a second instance while the first is alive.
 - Ports are chosen at launch and printed by `doctor`. Do not assume port 8787.
 - Binary launches copy `fixtures/` into a scratch directory, pin `NOW_MS=1796421000000`, and set `EVENTS_INTERVAL_MS=400` and `EVENTS_KEEPALIVE_SECS=2`. Those two interval variables are the server's own knobs.
-- The popup webview is `app/` served by Vite. On Linux the skill's bridge subscribes to `/events?delta=true` and publishes the same `FeedSnapshot` the Tauri shell would. It does not invent summary bodies.
+- The popup webview is `app/` served by Vite. On Linux the skill's bridge subscribes to `/events?delta=true&active=true` until SHOW RECENT is pressed, then `/events?delta=true`. It publishes the same `FeedSnapshot` the Tauri shell would. It does not invent summary bodies.
 - Never point a launch at a public URL. Every process binds `127.0.0.1`.
 
 ## Driving conventions
@@ -47,3 +47,4 @@ Each feature file starts with an H1 and one paragraph of user-visible behavior, 
 - [Providers](./providers.md) covers Claude Code, Gemini CLI, and Grok Build beside Codex, and a weekly limit only where one was recorded.
 - [Servers](./servers.md) covers two server URLs merged into one playground, with each agent tagged by its host.
 - [Builds](./builds.md) covers the three-OS test matrix and the tag bundles for the server and the popup.
+- [Active agents](./active.md) covers the active-only playground, the empty state, and the show-recent toggle.
