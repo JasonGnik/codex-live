@@ -3,7 +3,7 @@
 use crate::config::{Config, Overrides};
 use crate::events::{ChangeTracker, FeedEvent};
 use crate::source::SessionSource;
-use crate::summary::build_summary;
+use crate::summary::{build_summary, restrict_active};
 use axum::extract::{Query, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::get;
@@ -30,9 +30,18 @@ impl AppState {
 
     pub async fn summary(&self, o: Overrides) -> Summary {
         let state = self.clone();
-        tokio::task::spawn_blocking(move || build_summary(&state.sources, &state.config.request(o)))
-            .await
-            .expect("summary task panicked")
+        tokio::task::spawn_blocking(move || {
+            let req = state.config.request(o);
+            let summary = build_summary(&state.sources, &req);
+            if o.active == Some(true) {
+                let window = o.active_secs.unwrap_or(state.config.active_secs).max(0) * 1000;
+                restrict_active(summary, req.now_ms, window)
+            } else {
+                summary
+            }
+        })
+        .await
+        .expect("summary task panicked")
     }
 }
 
@@ -50,8 +59,8 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
         tokio::task::spawn_blocking(move || sources.iter().map(|s| s.health()).collect::<Vec<_>>())
             .await
             .unwrap_or_default();
-    let all =
-        |f: fn(&crate::source::SourceHealth) -> bool| !checks.is_empty() && checks.iter().all(f);
+    let present: Vec<_> = checks.iter().filter(|h| h.present).collect();
+    let all = |f: fn(&crate::source::SourceHealth) -> bool| present.iter().all(|h| f(h));
     let db_readable = all(|h| h.store_readable);
     Json(Health {
         ok: db_readable,

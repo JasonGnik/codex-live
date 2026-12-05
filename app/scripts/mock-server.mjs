@@ -11,16 +11,19 @@ const { values: opt } = parseArgs({
     file: { type: "string", default: new URL("../../samples/summary.fixtures-live.json", import.meta.url).pathname },
     port: { type: "string", default: "8787" },
     demo: { type: "boolean", default: false },
+    laptop: { type: "boolean", default: false },
     down: { type: "boolean", default: false },
   },
 });
 
 const clients = new Set();
-let summary = opt.demo ? demo(0) : JSON.parse(readFileSync(opt.file, "utf8"));
+let summary = opt.laptop ? laptop() : opt.demo ? demo(0) : JSON.parse(readFileSync(opt.file, "utf8"));
 
 function push() {
-  const frame = `event: summary\ndata: ${JSON.stringify(summary)}\n\n`;
-  for (const res of clients) res.write(frame);
+  for (const client of clients) {
+    const body = client.active ? applyActive(summary) : summary;
+    client.res.write(`event: summary\ndata: ${JSON.stringify(body)}\n\n`);
+  }
 }
 
 if (opt.demo) {
@@ -34,7 +37,10 @@ if (opt.demo) {
 }
 
 createServer((req, res) => {
-  const path = new URL(req.url, "http://x").pathname;
+  const url = new URL(req.url, "http://x");
+  const path = url.pathname;
+  const active = url.searchParams.get("active") === "true";
+  const body = () => JSON.stringify(active ? applyActive(summary) : summary);
   if (opt.down) return res.writeHead(503).end("mock server is down");
   if (path === "/health") {
     res.writeHead(200, { "content-type": "application/json" });
@@ -42,18 +48,62 @@ createServer((req, res) => {
   }
   if (path === "/summary") {
     res.writeHead(200, { "content-type": "application/json" });
-    return res.end(JSON.stringify(summary));
+    return res.end(body());
   }
   if (path === "/events") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-    res.write(`event: summary\ndata: ${JSON.stringify(summary)}\n\n`);
-    clients.add(res);
+    res.write(`event: summary\ndata: ${body()}\n\n`);
+    const client = { res, active };
+    clients.add(client);
     const keepalive = setInterval(() => res.write(": keepalive\n\n"), 15000);
-    req.on("close", () => (clients.delete(res), clearInterval(keepalive)));
+    req.on("close", () => (clients.delete(client), clearInterval(keepalive)));
     return;
   }
   res.writeHead(404).end();
 }).listen(Number(opt.port), "127.0.0.1", () => console.log(`mock codex-live on http://127.0.0.1:${opt.port}`));
+
+// Same predicate as crates/codex-live-types/src/active.rs: a live pid, or a session
+// written within 120s, plus every sub-agent of an active parent.
+function applyActive(summary, windowMs = 120_000) {
+  const now = summary.updated_at_ms;
+  const ids = new Set();
+  for (const agent of summary.agents) {
+    if (agent.pid != null || now - agent.last_activity_ms <= windowMs) ids.add(agent.id);
+  }
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const agent of summary.agents) {
+      if (agent.parent_id && ids.has(agent.parent_id) && !ids.has(agent.id)) {
+        ids.add(agent.id);
+        grew = true;
+      }
+    }
+  }
+  const agents = summary.agents
+    .filter((agent) => ids.has(agent.id))
+    .map((agent) => ({ ...agent, children: (agent.children ?? []).filter((id) => ids.has(id)) }));
+  const by = (state) => agents.filter((agent) => agent.state === state).length;
+  const names = [...new Set(agents.map((agent) => agent.bot))];
+  const pids = new Set(agents.map((agent) => agent.pid).filter((pid) => pid != null));
+  return {
+    ...summary,
+    agents,
+    bots: names.map((bot) => ({
+      bot,
+      agents: agents.filter((agent) => agent.bot === bot).length,
+      live: agents.filter((agent) => agent.bot === bot && agent.liveness === "live").length,
+    })),
+    processes: (summary.processes ?? []).filter((process) => pids.has(process.pid)),
+    counts: {
+      ...summary.counts,
+      agents: agents.length,
+      live: agents.filter((agent) => agent.liveness === "live").length,
+      recent: agents.filter((agent) => agent.liveness === "recent").length,
+      by_state: { working: by("working"), thinking: by("thinking"), idle: by("idle"), done: by("done"), error: by("error") },
+    },
+  };
+}
 
 // ---- demo data: Design Studio's sample cast, shaped like a real Summary. Not real usage.
 
@@ -115,8 +165,10 @@ function demo(step) {
   const redwood = agent("demo-redwood", "Redwood RAG", "thinking", [842100, 61300, 22410, 9870]);
   sub(redwood, 1, "indexer", "working", 301400, 0);
   agent("demo-kc", "Kardashev Clock", "idle", [476000, 39500, 14300, 7700]);
-  agent("demo-music", "Music Makers", "done", [310400, 24100, 8900, 3200]);
-  agent("demo-smb", "SMB Outreach", "error", [198600, 17800, 6100, 2050]);
+  const quiet = now - 30 * 60e3;
+  const asleep = { last_activity_at: iso(quiet), last_activity_ms: quiet, liveness: "inactive", pid: null, ended_at: iso(quiet) };
+  agent("demo-music", "Music Makers", "done", [310400, 24100, 8900, 3200], asleep);
+  agent("demo-smb", "SMB Outreach", "error", [198600, 17800, 6100, 2050], asleep);
   agent("demo-owl", "Night Owl", "idle", [0, 0, 0, 0], { tokens: { cached_input: 0, uncached_input: 0, output: 0, reasoning: 0, total: 96000, context_window: null, last_turn_input: null, source: "db_total" } });
 
   agents.sort((a, b) => b.last_activity_ms - a.last_activity_ms || a.id.localeCompare(b.id));
@@ -127,11 +179,34 @@ function demo(step) {
   const reset = { epoch: Math.floor(now / 1000) + 2 * 86400 + 17 * 3600, iso: "" };
   reset.iso = new Date(reset.epoch * 1000).toISOString();
   return {
-    schema_version: 1, updated_at: iso(now), updated_at_ms: now,
+    schema_version: 2, updated_at: iso(now), updated_at_ms: now,
     weekly_limit_percent: 62, weekly_reset_at: reset,
-    rate_limits: { provider: "codex", plan_type: "pro", observed_at: iso(now), weekly: { used_percent: 62, window_minutes: 10080, resets_at: reset }, five_hour: null, credits: null },
+    rate_limits: [{ provider: "codex", plan_type: "pro", observed_at: iso(now), weekly: { used_percent: 62, window_minutes: 10080, resets_at: reset }, five_hour: null, credits: null }],
     counts: { agents: agents.length, threads_total: agents.length, live: agents.filter((a) => a.liveness === "live").length, recent: 0, by_state: { working: by("working"), thinking: by("thinking"), idle: by("idle"), done: by("done"), error: by("error") } },
     bots: botsList, processes: [], agents,
     sources: [{ provider: "codex", ok: true, process_scan: true, error: null }],
+  };
+}
+
+/** A second machine: one Claude session and no usage-limit window. */
+function laptop() {
+  const now = Date.now();
+  const iso = (ms) => new Date(ms).toISOString();
+  const agent = {
+    id: "laptop-field", parent_id: null, provider: "claude", bot: "Field Kit", nickname: null,
+    state: "thinking", current_activity: "reasoning",
+    recent_log: [{ ts: iso(now - 4000), kind: "reasoning", text: "reasoning" }],
+    tokens: { cached_input: 100, uncached_input: 20, output: 8, reasoning: 2, total: 128, context_window: null, last_turn_input: 120, source: "rollout" },
+    model: "claude-sonnet-4-5", started_at: iso(now - 60e3), ended_at: null,
+    liveness: "live", pid: 7, cwd: "/workspace/field-kit", worktree: null, reasoning_effort: null,
+    git_branch: null, agent_path: null, depth: 0, children: [],
+    last_activity_at: iso(now - 4000), last_activity_ms: now - 4000,
+  };
+  return {
+    schema_version: 2, updated_at: iso(now), updated_at_ms: now,
+    weekly_limit_percent: null, weekly_reset_at: null, rate_limits: [],
+    counts: { agents: 1, threads_total: 1, live: 1, recent: 0, by_state: { working: 0, thinking: 1, idle: 0, done: 0, error: 0 } },
+    bots: [{ bot: "Field Kit", agents: 1, live: 1 }], processes: [], agents: [agent],
+    sources: [{ provider: "claude", ok: true, process_scan: true, error: null }],
   };
 }

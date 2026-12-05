@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "updated_at": "2026-12-04T21:50:00.000Z",
   "updated_at_ms": 1796421000000,
   "weekly_limit_percent": 94.0,
@@ -7,25 +7,27 @@
     "epoch": 1796895398,
     "iso": "2026-12-10T09:36:38Z"
   },
-  "rate_limits": {
-    "provider": "codex",
-    "plan_type": "prolite",
-    "observed_at": "2026-12-04T21:49:53.755Z",
-    "weekly": {
-      "used_percent": 94.0,
-      "window_minutes": 10080,
-      "resets_at": {
-        "epoch": 1796895398,
-        "iso": "2026-12-10T09:36:38Z"
+  "rate_limits": [
+    {
+      "provider": "codex",
+      "plan_type": "prolite",
+      "observed_at": "2026-12-04T21:49:53.755Z",
+      "weekly": {
+        "used_percent": 94.0,
+        "window_minutes": 10080,
+        "resets_at": {
+          "epoch": 1796895398,
+          "iso": "2026-12-10T09:36:38Z"
+        }
+      },
+      "five_hour": null,
+      "credits": {
+        "has_credits": false,
+        "unlimited": false,
+        "balance": "0"
       }
-    },
-    "five_hour": null,
-    "credits": {
-      "has_credits": false,
-      "unlimited": false,
-      "balance": "0"
     }
-  },
+  ],
   "counts": {
     "agents": 12,
     "threads_total": 12,

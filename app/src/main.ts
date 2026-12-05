@@ -14,6 +14,7 @@ const root = document.getElementById("app")!;
 let snap: FeedSnapshot | undefined;
 let config: Config = { servers: [] };
 let route: Route = { kind: "main" };
+let recent = false;
 let settingsError = "";
 let visible = !document.hidden;
 const seen = new Map<string, number>();
@@ -62,7 +63,7 @@ function render() {
     }
     patch("drill", d);
   } else {
-    patch("main", mainView(snap, { now: Date.now(), seen }));
+    patch("main", mainView(snap, { now: Date.now(), seen, recent }));
   }
   tick();
 }
@@ -96,6 +97,12 @@ root.addEventListener("click", async (e) => {
   const act = t.closest<HTMLElement>("[data-act]")?.dataset.act;
   if (act === "retry") return invoke("retry_now");
   if (act === "quit") return invoke("quit");
+  if (act === "recent") {
+    recent = !recent;
+    await invoke("set_recent", { recent });
+    render();
+    return;
+  }
   if (act === "save") {
     const text = (document.getElementById("servers") as HTMLTextAreaElement).value;
     try {

@@ -17,6 +17,8 @@ const MENU_BAR: bool = cfg!(target_os = "macos");
 struct AppState {
     config: Mutex<Config>,
     servers: watch::Sender<Vec<String>>,
+    /// `false` asks the server for active agents only. `true` is the last 24 hours.
+    recent: watch::Sender<bool>,
     retry: Arc<Notify>,
     feed: feed::Shared,
     /// Set when blur hides the popup, so the tray click that caused the blur doesn't reopen it.
@@ -50,7 +52,12 @@ fn feed_snapshot(state: State<AppState>) -> feed::FeedSnapshot {
 
 #[tauri::command]
 fn retry_now(state: State<AppState>) {
-    state.retry.notify_one();
+    state.retry.notify_waiters();
+}
+
+#[tauri::command]
+fn set_recent(state: State<AppState>, recent: bool) {
+    state.recent.send_replace(recent);
 }
 
 #[tauri::command]
@@ -130,21 +137,30 @@ pub fn run() {
             set_servers,
             feed_snapshot,
             retry_now,
+            set_recent,
             quit
         ])
         .setup(|app| {
             let config = config::load(app.handle());
             let (servers, rx) = watch::channel(config.servers.clone());
+            let (recent_tx, recent_rx) = watch::channel(false);
             let shared: feed::Shared = Arc::new(Mutex::new(feed::initial(&config.servers[0])));
             let retry = Arc::new(Notify::new());
             app.manage(AppState {
                 config: Mutex::new(config),
                 servers,
+                recent: recent_tx,
                 retry: retry.clone(),
                 feed: shared.clone(),
                 hidden_at: Mutex::new(None),
             });
-            tauri::async_runtime::spawn(feed::run(app.handle().clone(), rx, retry, shared));
+            tauri::async_runtime::spawn(feed::run(
+                app.handle().clone(),
+                rx,
+                recent_rx,
+                retry,
+                shared,
+            ));
 
             #[cfg(target_os = "macos")]
             {

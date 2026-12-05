@@ -7,13 +7,17 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
-/// Where an agent's session came from. Only `codex` is implemented today.
+/// Where an agent's session came from. One parser per variant. A missing install is omitted
+/// from the feed, not reported as an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
     Codex,
+    Claude,
+    Gemini,
+    Grok,
 }
 
 /// What the agent is doing right now, derived from rollout events plus process liveness.
@@ -111,6 +115,13 @@ pub struct Agent {
     /// Parent agent id; null for top-level sessions.
     pub parent_id: Option<String>,
     pub provider: Provider,
+    /// Hex color from the user's folder map, when they set one. Defaults have no color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Host of the codex-live server this agent was read from. Set when a client merges
+    /// more than one server. A single server leaves it unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
     /// Display name derived from the first folder under WORKSPACE.
     pub bot: String,
     /// Sub-agent nickname (e.g. "Epicurus"); null for top-level sessions.
@@ -224,7 +235,9 @@ pub struct Summary {
     /// Weekly window used percent from the newest token_count event.
     pub weekly_limit_percent: Option<f64>,
     pub weekly_reset_at: Option<Timestamp>,
-    pub rate_limits: Option<RateLimits>,
+    /// One entry per provider account that actually records a limit window. Empty when none do.
+    /// Counts only — never a price. Cached tokens are not folded into a spend figure.
+    pub rate_limits: Vec<RateLimits>,
     pub counts: Counts,
     pub bots: Vec<BotSummary>,
     pub processes: Vec<ProcessInfo>,
@@ -244,7 +257,8 @@ pub struct SummaryDelta {
     pub updated_at_ms: i64,
     pub weekly_limit_percent: Option<f64>,
     pub weekly_reset_at: Option<Timestamp>,
-    pub rate_limits: Option<RateLimits>,
+    /// Replaces the previous list. Same shape as [`Summary::rate_limits`].
+    pub rate_limits: Vec<RateLimits>,
     pub counts: Counts,
     pub bots: Vec<BotSummary>,
     pub processes: Vec<ProcessInfo>,
@@ -265,6 +279,9 @@ pub struct Health {
     pub now_ms: i64,
     pub version: String,
 }
+
+pub mod active;
+pub mod merge;
 
 /// JSON Schema for every wire type, as committed in `schema.json`.
 pub fn schema_json() -> String {
@@ -307,6 +324,15 @@ mod tests {
             serde_json::to_string(&Provider::Codex).unwrap(),
             "\"codex\""
         );
+        assert_eq!(
+            serde_json::to_string(&Provider::Claude).unwrap(),
+            "\"claude\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Provider::Gemini).unwrap(),
+            "\"gemini\""
+        );
+        assert_eq!(serde_json::to_string(&Provider::Grok).unwrap(), "\"grok\"");
         assert_eq!(
             serde_json::to_string(&AgentState::Thinking).unwrap(),
             "\"thinking\""

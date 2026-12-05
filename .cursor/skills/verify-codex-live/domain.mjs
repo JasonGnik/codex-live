@@ -2,12 +2,13 @@
 // The shell in verify.mjs and the feed bridge call these. They do not re-check them.
 
 /** @typedef {"mock" | "binary"} ServerKind */
-/** @typedef {"demo" | "fixtures" | "fixtures-live" | "down"} Sample */
+/** @typedef {"demo" | "fixtures" | "fixtures-live" | "stale" | "down" | "mixed" | "merged"} Sample */
 /** @typedef {"connecting" | "live" | "offline"} FeedStatus */
 
 /**
  * @typedef {object} FeedSnapshot
  * @property {string} server
+ * @property {Array<{ url: string, label: string, status: FeedStatus, error: string | null }>} [links]
  * @property {FeedStatus} status
  * @property {string | null} error
  * @property {number | null} retry_at_ms
@@ -22,13 +23,14 @@
  * @property {string} serverUrl
  * @property {string} popupUrl
  * @property {string} bridgeUrl
- * @property {{ server: number, bridge: number, vite: number }} pids
+ * @property {{ server: number, bridge: number, vite: number, server2?: number }} pids
+ * @property {string} [server2Url]
  * @property {string} scratch
  * @property {string} evidence
  * @property {string} repo
  */
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /** Pinned clock the committed samples were generated with. */
 export const NOW_MS = 1_796_421_000_000;
@@ -113,6 +115,82 @@ export function normalizeServers(servers) {
   }
   if (out.length === 0) throw new Error("add at least one server URL");
   return out;
+}
+
+const SEP = "\u001f";
+const PROVIDER_ORD = { codex: 0, claude: 1, gemini: 2, grok: 3 };
+
+/** `http://127.0.0.1:8787/` → `127.0.0.1:8787`. Matches `codex_live_types::merge::host_label`. */
+export function hostLabel(url) {
+  return url.replace(/\/+$/, "").replace(/^https?:\/\//, "");
+}
+
+function tagId(label, id) {
+  return `${label}${SEP}${id}`;
+}
+
+function tagAgent(agent, label) {
+  return {
+    ...agent,
+    id: tagId(label, agent.id),
+    parent_id: agent.parent_id ? tagId(label, agent.parent_id) : null,
+    children: (agent.children ?? []).map((id) => tagId(label, id)),
+    server: label,
+  };
+}
+
+/**
+ * Merge summaries the way the popup does. One server is returned unchanged.
+ * `multi` is true when more than one server is configured.
+ * @param {Array<{ url: string, summary: object }>} parts
+ * @param {boolean} multi
+ */
+export function mergeSummaries(parts, multi) {
+  if (!parts.length) return null;
+  if (!multi && parts.length === 1) return parts[0].summary;
+  const newest = parts.reduce((best, part) => (part.summary.updated_at_ms >= best.updated_at_ms ? part.summary : best), parts[0].summary);
+  const agents = [];
+  const processes = [];
+  const sources = [];
+  const rateLimits = [];
+  let threads = 0;
+  for (const part of parts) {
+    const label = hostLabel(part.url);
+    for (const agent of part.summary.agents ?? []) agents.push(tagAgent(agent, label));
+    processes.push(...(part.summary.processes ?? []));
+    sources.push(...(part.summary.sources ?? []));
+    rateLimits.push(...(part.summary.rate_limits ?? []));
+    threads += part.summary.counts?.threads_total ?? 0;
+  }
+  agents.sort((a, b) => b.last_activity_ms - a.last_activity_ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const counts = { agents: agents.length, threads_total: threads, live: 0, recent: 0, by_state: { working: 0, thinking: 0, idle: 0, done: 0, error: 0 } };
+  const bots = new Map();
+  for (const agent of agents) {
+    counts.by_state[agent.state] = (counts.by_state[agent.state] ?? 0) + 1;
+    if (agent.liveness === "live") counts.live += 1;
+    if (agent.liveness === "recent") counts.recent += 1;
+    const bot = bots.get(agent.bot) ?? { bot: agent.bot, agents: 0, live: 0 };
+    bot.agents += 1;
+    if (agent.liveness === "live") bot.live += 1;
+    bots.set(agent.bot, bot);
+  }
+  const weekly = rateLimits
+    .filter((limit) => limit.weekly)
+    .sort((a, b) => (a.observed_at < b.observed_at ? 1 : a.observed_at > b.observed_at ? -1 : 0))[0]?.weekly;
+  rateLimits.sort((a, b) => (PROVIDER_ORD[a.provider] ?? 9) - (PROVIDER_ORD[b.provider] ?? 9) || (a.observed_at < b.observed_at ? -1 : 1));
+  return {
+    schema_version: newest.schema_version,
+    updated_at: newest.updated_at,
+    updated_at_ms: newest.updated_at_ms,
+    weekly_limit_percent: weekly ? weekly.used_percent : null,
+    weekly_reset_at: weekly?.resets_at ?? null,
+    rate_limits: rateLimits,
+    counts,
+    bots: [...bots.values()].sort((a, b) => b.live - a.live || (a.bot < b.bot ? -1 : 1)),
+    processes,
+    agents,
+    sources,
+  };
 }
 
 /** Fold a `delta` event the way the popup's feed client does. Returns a new summary. */

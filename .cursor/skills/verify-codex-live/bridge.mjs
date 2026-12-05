@@ -1,32 +1,42 @@
 // Feed stand-in for app/src-tauri/src/feed.rs on a machine that is not running the Tauri shell.
-// Subscribes to GET /events?delta=true, folds deltas, and publishes FeedSnapshots to the webview.
-// Loopback only. It does not invent summary bodies.
+// Subscribes to every configured server's GET /events?delta=true, folds deltas, merges the
+// summaries, and publishes FeedSnapshots to the webview. Loopback only. It does not invent bodies.
 
 import { createServer } from "node:http";
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { applyDelta, createSseParser, normalizeServers, pushSse, SCHEMA_VERSION } from "./domain.mjs";
+import { applyDelta, createSseParser, hostLabel, mergeSummaries, normalizeServers, pushSse, SCHEMA_VERSION } from "./domain.mjs";
 
 const { values } = parseArgs({
   options: {
     port: { type: "string" },
-    server: { type: "string" },
+    server: { type: "string", multiple: true },
     config: { type: "string" },
   },
 });
 
-if (!values.port || !values.server || !values.config) {
-  console.error("usage: node bridge.mjs --port <n> --server <url> --config <path>");
+const initial = (values.server ?? []).map((url) => url.replace(/\/+$/, ""));
+if (!values.port || !initial.length || !values.config) {
+  console.error("usage: node bridge.mjs --port <n> --server <url> [--server <url>...] --config <path>");
   process.exit(1);
 }
 
 /** @type {string[]} */
-let servers = [values.server.replace(/\/+$/, "")];
-writeFileSync(values.config, JSON.stringify({ servers }, null, 2) + "\n");
+let servers = initial;
+writeFileSync(values.config, `${JSON.stringify({ servers }, null, 2)}\n`);
+
+/** @type {Map<string, { status: string, error: string | null, retry_at_ms: number | null, summary: object | null }>} */
+const links = new Map();
+const controllers = new Map();
+const wakes = new Set();
+let epoch = 0;
+let quit = false;
+let retries = 0;
 
 /** @type {import("./domain.mjs").FeedSnapshot} */
 let snap = {
   server: servers[0],
+  links: servers.map((url) => ({ url, label: hostLabel(url), status: "connecting", error: null })),
   status: "connecting",
   error: null,
   retry_at_ms: null,
@@ -34,11 +44,6 @@ let snap = {
 };
 
 const clients = new Set();
-let backoff = 1000;
-let wake = null;
-let attempt = null;
-let quit = false;
-let retries = 0;
 
 function publish(next) {
   snap = next;
@@ -52,17 +57,74 @@ function publish(next) {
   }
 }
 
+function emit() {
+  const states = servers.map((url) => links.get(url) ?? { status: "connecting", error: null, retry_at_ms: null, summary: null });
+  const live = states.some((s) => s.status === "live");
+  const connecting = states.some((s) => s.status === "connecting");
+  const status = live ? "live" : connecting ? "connecting" : "offline";
+  const error = status === "live" ? null : (states.find((s) => s.error)?.error ?? null);
+  const retriesAt = states.map((s) => s.retry_at_ms).filter((n) => n != null);
+  const parts = servers.flatMap((url, i) => (states[i].summary ? [{ url, summary: states[i].summary }] : []));
+  publish({
+    server: servers[0] ?? "",
+    links: servers.map((url, i) => ({ url, label: hostLabel(url), status: states[i].status, error: states[i].error })),
+    status,
+    error,
+    retry_at_ms: status === "offline" && retriesAt.length ? Math.min(...retriesAt) : null,
+    summary: mergeSummaries(parts, servers.length > 1),
+  });
+}
+
+function setLink(url, patch) {
+  const cur = links.get(url) ?? { status: "connecting", error: null, retry_at_ms: null, summary: null };
+  links.set(url, { ...cur, ...patch });
+  emit();
+}
+
 function errorMessage(error) {
   const cause = error && typeof error === "object" ? error.cause : null;
-  if (cause && typeof cause === "object" && cause && "errors" in cause && Array.isArray(cause.errors) && cause.errors[0]?.message) {
+  if (cause && typeof cause === "object" && "errors" in cause && Array.isArray(cause.errors) && cause.errors[0]?.message) {
     return cause.errors[0].message;
   }
   if (cause && typeof cause === "object" && "message" in cause && cause.message) return String(cause.message);
   return error instanceof Error ? error.message : String(error);
 }
 
-async function stream(server, signal) {
-  const res = await fetch(`${server}/events?delta=true`, {
+function poke() {
+  const pending = [...wakes];
+  wakes.clear();
+  for (const wake of pending) wake();
+}
+
+function wait(ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      wakes.delete(finish);
+      resolve(false);
+    }, ms);
+    const finish = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    wakes.add(finish);
+  });
+}
+
+function bump() {
+  epoch += 1;
+  for (const ctrl of controllers.values()) ctrl.abort();
+  controllers.clear();
+  poke();
+}
+
+let recent = false;
+
+function eventsPath() {
+  return recent ? "/events?delta=true" : "/events?delta=true&active=true";
+}
+
+async function stream(server, signal, onSummary) {
+  const res = await fetch(`${server}${eventsPath()}`, {
     headers: { accept: "text/event-stream" },
     signal,
   });
@@ -70,7 +132,7 @@ async function stream(server, signal) {
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   const parser = createSseParser();
-  let summary = snap.server === server ? snap.summary : null;
+  let summary = links.get(server)?.summary ?? null;
   while (true) {
     const { value, done } = await reader.read();
     if (done) return "server closed the stream";
@@ -95,55 +157,62 @@ async function stream(server, signal) {
       if (summary.schema_version !== SCHEMA_VERSION) {
         return `server speaks schema v${summary.schema_version}, this app expects v${SCHEMA_VERSION}`;
       }
-      backoff = 1000;
-      publish({ server, status: "live", error: null, retry_at_ms: null, summary });
+      onSummary(summary);
     }
   }
 }
 
-function failAndWait(server, message) {
-  const delay = backoff;
-  backoff = Math.min(backoff * 2, 30_000);
-  publish({
-    server,
-    status: "offline",
-    error: message,
-    retry_at_ms: Date.now() + delay,
-    summary: snap.server === server ? snap.summary : null,
-  });
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, delay);
-    wake = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-  }).finally(() => {
-    wake = null;
-  });
+async function follow(url, gen) {
+  let backoff = 1000;
+  let summary = links.get(url)?.summary ?? null;
+  while (epoch === gen) {
+    setLink(url, { status: "connecting", error: null, retry_at_ms: null, summary });
+    const ctrl = new AbortController();
+    controllers.set(url, ctrl);
+    let failure = null;
+    try {
+      failure = await stream(url, ctrl.signal, (next) => {
+        if (epoch !== gen) return;
+        summary = next;
+        backoff = 1000;
+        setLink(url, { status: "live", error: null, retry_at_ms: null, summary });
+      });
+    } catch (error) {
+      if (!ctrl.signal.aborted) failure = errorMessage(error);
+    }
+    if (controllers.get(url) === ctrl) controllers.delete(url);
+    if (epoch !== gen) return;
+    if (failure == null) failure = "server closed the stream";
+    const delay = backoff;
+    backoff = Math.min(backoff * 2, 30_000);
+    setLink(url, { status: "offline", error: failure, retry_at_ms: Date.now() + delay, summary });
+    const woke = await wait(delay);
+    if (woke) backoff = 1000;
+  }
 }
 
 async function loop() {
   for (;;) {
-    const server = servers[0];
-    publish({
-      server,
-      status: "connecting",
-      error: null,
-      retry_at_ms: null,
-      summary: snap.server === server ? snap.summary : null,
+    const gen = epoch;
+    for (const url of [...links.keys()]) if (!servers.includes(url)) links.delete(url);
+    let stop = () => {};
+    const changed = new Promise((resolve) => {
+      stop = () => {
+        wakes.delete(stop);
+        resolve();
+      };
+      wakes.add(stop);
+      if (epoch !== gen) stop();
     });
-    const ctrl = new AbortController();
-    attempt = ctrl;
-    let failure = null;
-    try {
-      failure = await stream(server, ctrl.signal);
-    } catch (error) {
-      if (!ctrl.signal.aborted) failure = errorMessage(error);
+    if (!servers.length) {
+      publish({ server: "", links: [], status: "connecting", error: null, retry_at_ms: null, summary: null });
+      await changed;
+    } else {
+      emit();
+      await Promise.race([Promise.all(servers.map((url) => follow(url, gen))), changed]);
     }
-    attempt = null;
-    if (ctrl.signal.aborted && failure == null) continue;
-    if (failure == null) failure = "server closed the stream";
-    await failAndWait(server, failure);
+    wakes.delete(stop);
+    for (const ctrl of controllers.values()) ctrl.abort();
   }
 }
 
@@ -204,23 +273,28 @@ createServer((req, res) => {
       if (cmd === "feed_snapshot") return send(res, 200, { result: snap });
       if (cmd === "retry_now") {
         retries += 1;
-        if (wake) wake();
+        bump();
         return send(res, 200, { result: null });
       }
       if (cmd === "quit") {
         quit = true;
         return send(res, 200, { result: null });
       }
+      if (cmd === "set_recent") {
+        const next = Boolean(args.recent);
+        if (next !== recent) {
+          recent = next;
+          bump();
+        }
+        return send(res, 200, { result: recent });
+      }
       if (cmd === "set_servers") {
         try {
           const next = normalizeServers(Array.isArray(args.servers) ? args.servers : []);
-          const changed = next[0] !== servers[0] || next.join("\n") !== servers.join("\n");
+          const changed = next.join("\n") !== servers.join("\n");
           servers = next;
-          writeFileSync(values.config, JSON.stringify({ servers }, null, 2) + "\n");
-          if (changed) {
-            attempt?.abort();
-            if (wake) wake();
-          }
+          writeFileSync(values.config, `${JSON.stringify({ servers }, null, 2)}\n`);
+          if (changed) bump();
           return send(res, 200, { result: { servers } });
         } catch (error) {
           return send(res, 400, { error: error instanceof Error ? error.message : String(error) });

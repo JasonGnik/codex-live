@@ -2,6 +2,7 @@
 //! `codex_live_types`, folded into a full `Summary`, and emitted to the webview as a
 //! [`FeedSnapshot`]. The UI never talks HTTP and never sees a delta.
 
+use codex_live_types::merge::{host_label, merge_summaries};
 use codex_live_types::{Summary, SummaryDelta, SCHEMA_VERSION};
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -21,25 +22,93 @@ pub enum Status {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ServerLink {
+    pub url: String,
+    pub label: String,
+    pub status: Status,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct FeedSnapshot {
+    /// First configured URL. The badge and the offline screen name this one.
     pub server: String,
+    /// Every configured server. The summary is the merge of the ones that have connected.
+    pub links: Vec<ServerLink>,
     pub status: Status,
     pub error: Option<String>,
     /// When the next reconnect attempt happens (epoch ms), while offline.
     pub retry_at_ms: Option<i64>,
-    /// Last good summary from this server; kept while offline so the UI can say how stale it is.
+    /// Merged summary. Kept while a server is offline so the UI can say how stale it is.
     pub summary: Option<Summary>,
+}
+
+#[derive(Debug, Clone)]
+struct LinkState {
+    url: String,
+    status: Status,
+    error: Option<String>,
+    retry_at_ms: Option<i64>,
+    summary: Option<Summary>,
+}
+
+impl LinkState {
+    fn connecting(url: &str) -> Self {
+        Self {
+            url: url.into(),
+            status: Status::Connecting,
+            error: None,
+            retry_at_ms: None,
+            summary: None,
+        }
+    }
 }
 
 pub type Shared = Arc<Mutex<FeedSnapshot>>;
 
 pub fn initial(server: &str) -> FeedSnapshot {
+    snapshot_from(&[LinkState::connecting(server)])
+}
+
+fn snapshot_from(states: &[LinkState]) -> FeedSnapshot {
+    let server = states.first().map(|s| s.url.clone()).unwrap_or_default();
+    let links = states
+        .iter()
+        .map(|s| ServerLink {
+            url: s.url.clone(),
+            label: host_label(&s.url),
+            status: s.status,
+            error: s.error.clone(),
+        })
+        .collect();
+    let status = if states.iter().any(|s| s.status == Status::Live) {
+        Status::Live
+    } else if states.iter().any(|s| s.status == Status::Connecting) {
+        Status::Connecting
+    } else {
+        Status::Offline
+    };
+    let error = if status == Status::Live {
+        None
+    } else {
+        states.iter().find_map(|s| s.error.clone())
+    };
+    let retry_at_ms = if status == Status::Offline {
+        states.iter().filter_map(|s| s.retry_at_ms).min()
+    } else {
+        None
+    };
+    let parts: Vec<(String, Summary)> = states
+        .iter()
+        .filter_map(|s| s.summary.clone().map(|summary| (s.url.clone(), summary)))
+        .collect();
     FeedSnapshot {
-        server: server.into(),
-        status: Status::Connecting,
-        error: None,
-        retry_at_ms: None,
-        summary: None,
+        server,
+        links,
+        status,
+        error,
+        retry_at_ms,
+        summary: merge_summaries(&parts, states.len() > 1),
     }
 }
 
@@ -126,14 +195,25 @@ fn publish(app: &AppHandle, shared: &Shared, snap: FeedSnapshot) {
     *shared.lock().unwrap() = snap;
 }
 
-/// Streams until the connection fails. Returns whether any summary arrived, plus the error.
+/// Streams until the connection fails. Pushes each good summary on `tx`.
+/// Returns whether any summary arrived, plus the error.
+fn events_url(server: &str, recent: bool) -> String {
+    // Active is the default. Show recent asks for the server's full window.
+    if recent {
+        format!("{server}/events?delta=true")
+    } else {
+        format!("{server}/events?delta=true&active=true")
+    }
+}
+
 async fn stream(
     client: &reqwest::Client,
     server: &str,
-    app: &AppHandle,
-    shared: &Shared,
+    recent: bool,
+    tx: &tokio::sync::mpsc::Sender<LinkState>,
+    held: &mut Option<Summary>,
 ) -> (bool, String) {
-    let url = format!("{server}/events?delta=true");
+    let url = events_url(server, recent);
     let resp = match client
         .get(&url)
         .header("accept", "text/event-stream")
@@ -146,27 +226,26 @@ async fn stream(
     };
     let mut body = resp.bytes_stream();
     let mut parser = SseParser::default();
-    let mut summary: Option<Summary> = None;
     while let Some(chunk) = body.next().await {
         let chunk = match chunk {
             Ok(c) => c,
-            Err(e) => return (summary.is_some(), error_chain(&e)),
+            Err(e) => return (held.is_some(), error_chain(&e)),
         };
         for (event, data) in parser.push(&chunk) {
             match event.as_str() {
                 "summary" => match serde_json::from_str::<Summary>(&data) {
-                    Ok(s) => summary = Some(s),
-                    Err(e) => return (summary.is_some(), format!("bad summary from server: {e}")),
+                    Ok(s) => *held = Some(s),
+                    Err(e) => return (held.is_some(), format!("bad summary from server: {e}")),
                 },
                 "delta" => {
-                    let (Some(s), Ok(d)) = (summary.as_mut(), serde_json::from_str(&data)) else {
-                        return (summary.is_some(), "bad delta from server".into());
+                    let (Some(s), Ok(d)) = (held.as_mut(), serde_json::from_str(&data)) else {
+                        return (held.is_some(), "bad delta from server".into());
                     };
                     apply_delta(s, d);
                 }
                 _ => continue,
             }
-            let s = summary.as_ref().expect("set above");
+            let s = held.as_ref().expect("set above");
             if s.schema_version != SCHEMA_VERSION {
                 return (
                     false,
@@ -176,27 +255,77 @@ async fn stream(
                     ),
                 );
             }
-            publish(
-                app,
-                shared,
-                FeedSnapshot {
-                    server: server.into(),
+            if tx
+                .send(LinkState {
+                    url: server.into(),
                     status: Status::Live,
                     error: None,
                     retry_at_ms: None,
-                    summary: summary.clone(),
-                },
-            );
+                    summary: held.clone(),
+                })
+                .await
+                .is_err()
+            {
+                return (true, "stopped".into());
+            }
         }
     }
-    (summary.is_some(), "server closed the stream".into())
+    (held.is_some(), "server closed the stream".into())
 }
 
-/// Connects to the first configured server and keeps reconnecting with backoff (1 s to 30 s).
-/// A config change or `retry` wakes it immediately.
+async fn follow(
+    client: reqwest::Client,
+    url: String,
+    recent: bool,
+    tx: tokio::sync::mpsc::Sender<LinkState>,
+    retry: Arc<Notify>,
+) {
+    let mut backoff = Duration::from_secs(1);
+    let mut summary = None;
+    loop {
+        if tx
+            .send(LinkState {
+                url: url.clone(),
+                status: Status::Connecting,
+                error: None,
+                retry_at_ms: None,
+                summary: summary.clone(),
+            })
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let (got, error) = stream(&client, &url, recent, &tx, &mut summary).await;
+        if got {
+            backoff = Duration::from_secs(1);
+        }
+        if tx
+            .send(LinkState {
+                url: url.clone(),
+                status: Status::Offline,
+                error: Some(error),
+                retry_at_ms: Some(now_ms() + backoff.as_millis() as i64),
+                summary: summary.clone(),
+            })
+            .await
+            .is_err()
+        {
+            return;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(backoff) => backoff = (backoff * 2).min(Duration::from_secs(30)),
+            _ = retry.notified() => backoff = Duration::from_secs(1),
+        }
+    }
+}
+
+/// Connects to every configured server and merges their summaries. One server is unchanged.
+/// A config change restarts the set. `retry` wakes every backoff wait.
 pub async fn run(
     app: AppHandle,
     mut servers: watch::Receiver<Vec<String>>,
+    mut recent: watch::Receiver<bool>,
     retry: Arc<Notify>,
     shared: Shared,
 ) {
@@ -207,35 +336,57 @@ pub async fn run(
         .user_agent(concat!("codex-live-app/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("http client");
-    let mut backoff = Duration::from_secs(1);
+    let mut held: Vec<LinkState> = Vec::new();
     loop {
-        let server = servers.borrow_and_update().first().cloned().unwrap_or_default();
-        let snap = {
-            let cur = shared.lock().unwrap();
-            FeedSnapshot {
-                summary: (cur.server == server).then(|| cur.summary.clone()).flatten(),
-                ..initial(&server)
+        let list = servers.borrow_and_update().clone();
+        let show_recent = *recent.borrow_and_update();
+        if list.is_empty() {
+            publish(&app, &shared, initial(""));
+            tokio::select! {
+                _ = servers.changed() => {}
+                _ = recent.changed() => {}
             }
-        };
-        publish(&app, &shared, snap);
-
-        let (got_data, error) = tokio::select! {
-            r = stream(&client, &server, &app, &shared) => r,
-            _ = servers.changed() => continue,
-        };
-        if got_data {
-            backoff = Duration::from_secs(1);
+            continue;
         }
-        let mut snap = shared.lock().unwrap().clone();
-        snap.status = Status::Offline;
-        snap.error = Some(error);
-        snap.retry_at_ms = Some(now_ms() + backoff.as_millis() as i64);
-        publish(&app, &shared, snap);
-
-        tokio::select! {
-            _ = tokio::time::sleep(backoff) => backoff = (backoff * 2).min(Duration::from_secs(30)),
-            _ = servers.changed() => backoff = Duration::from_secs(1),
-            _ = retry.notified() => {}
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let mut tasks = Vec::new();
+        for url in &list {
+            let tx = tx.clone();
+            let client = client.clone();
+            let retry = retry.clone();
+            let url = url.clone();
+            tasks.push(tokio::spawn(async move {
+                follow(client, url, show_recent, tx, retry).await;
+            }));
+        }
+        drop(tx);
+        let mut states: Vec<LinkState> = list
+            .iter()
+            .map(|url| {
+                let mut link = LinkState::connecting(url);
+                if let Some(prev) = held.iter().find(|state| state.url == *url) {
+                    link.summary = prev.summary.clone();
+                }
+                link
+            })
+            .collect();
+        publish(&app, &shared, snapshot_from(&states));
+        loop {
+            tokio::select! {
+                _ = servers.changed() => break,
+                _ = recent.changed() => break,
+                msg = rx.recv() => {
+                    let Some(msg) = msg else { break };
+                    if let Some(slot) = states.iter_mut().find(|s| s.url == msg.url) {
+                        *slot = msg;
+                        publish(&app, &shared, snapshot_from(&states));
+                    }
+                }
+            }
+        }
+        held = states;
+        for task in tasks {
+            task.abort();
         }
     }
 }
