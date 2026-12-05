@@ -409,6 +409,12 @@ createServer((req, res) => {
         return;
       }
       if (cmd === "get_config") return send(res, 200, { result: { servers } });
+      if (cmd === "clear_servers") {
+        servers = [];
+        writeFileSync(values.config, `${JSON.stringify({ servers }, null, 2)}\n`);
+        bump();
+        return send(res, 200, { result: { servers } });
+      }
       if (cmd === "feed_snapshot") return send(res, 200, { result: snap });
       if (cmd === "retry_now") {
         retries += 1;

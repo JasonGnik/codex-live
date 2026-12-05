@@ -4,18 +4,16 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
-pub const DEFAULT_SERVER: &str = "https://codex-live-box.tail380a71.ts.net";
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
-    /// Only the first server is streamed today; the list is ready for more.
+    /// One URL per line. Empty until someone pastes an address. A saved list is kept.
     pub servers: Vec<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            servers: vec![DEFAULT_SERVER.into()],
+            servers: Vec::new(),
         }
     }
 }
@@ -28,8 +26,14 @@ fn path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 pub fn load(app: &AppHandle) -> Config {
-    path(app)
-        .and_then(|p| std::fs::read_to_string(p).ok())
+    path(app).map(|p| load_path(&p)).unwrap_or_default()
+}
+
+/// A missing file is the empty default. A file that already has URLs is returned as saved.
+/// This does not write, so the empty default cannot replace a list that is already on disk.
+pub fn load_path(path: &Path) -> Config {
+    std::fs::read_to_string(path)
+        .ok()
         .and_then(|s| serde_json::from_str::<Config>(&s).ok())
         .and_then(|c| normalize(c.servers).ok())
         .map(|servers| Config { servers })
@@ -86,5 +90,31 @@ mod tests {
         assert!(normalize(vec!["ftp://x".into()]).is_err());
         assert!(normalize(vec!["box.ts.net".into()]).is_err());
         assert!(normalize(vec!["  ".into()]).is_err());
+    }
+
+    #[test]
+    fn fresh_config_has_no_host() {
+        let fresh = Config::default();
+        assert!(fresh.servers.is_empty());
+        let dumped = format!("{fresh:?}");
+        assert!(!dumped.contains("http"));
+        assert!(!dumped.contains("ts.net"));
+        assert!(!dumped.contains("tail"));
+        let dir = std::env::temp_dir().join(format!("grokagatchi-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let missing = load_path(&path);
+        assert!(missing.servers.is_empty(), "{missing:?}");
+        let saved = Config {
+            servers: vec!["https://bots.example".into()],
+        };
+        write(&path, &saved).unwrap();
+        let loaded = load_path(&path);
+        assert_eq!(loaded, saved);
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(on_disk.contains("https://bots.example"));
+        assert!(!on_disk.contains("ts.net"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

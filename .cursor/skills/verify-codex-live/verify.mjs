@@ -1155,6 +1155,43 @@ async function checkSave(ctx) {
   return `saved ${url} and https://box.example, then restored ${url}`;
 }
 
+async function checkSetup(ctx) {
+  const rust = cargoLib("fresh_config_has_no_host");
+  const url = ctx.instance.serverUrl;
+  try {
+    const cleared = await fetch(`${ctx.instance.bridgeUrl}/invoke/clear_servers`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    if (!cleared.ok) throw new Error(`clear ${cleared.status}`);
+    await ctx.page.reload({ waitUntil: "domcontentloaded" });
+    await ctx.page.locator("[data-k=setup]", { hasText: "Paste the server address your bot gave you" }).waitFor({ timeout: 15000 });
+    const lcd = await ctx.page.locator(".lcd").innerText();
+    if (/tail380a71|codex-live-box|ts\.net|https?:/i.test(lcd)) throw new Error(lcd);
+    await ctx.page.locator(".vemp button", { hasText: "Advanced" }).click();
+    await ctx.page.locator("#advanced #servers").waitFor({ timeout: 15000 });
+    const listed = await ctx.page.locator("#advanced #servers").inputValue();
+    if (listed.trim()) throw new Error(`fresh list is not empty: ${listed}`);
+    await ctx.page.locator("#advanced [data-adv=test]").waitFor();
+    if ((await ctx.page.locator(".lcd").innerText()).match(/tail380a71|codex-live-box|ts\.net/)) {
+      throw new Error("opening Advanced put a host on the LCD");
+    }
+    await ctx.page.locator("#advanced #servers").fill(url);
+    await ctx.page.locator('#advanced button[data-act="save"]').click();
+    await ctx.page.locator(".v-t", { hasText: "WORKING" }).waitFor({ timeout: 15000 });
+    await closeAdvanced(ctx.page);
+    return `${rust}; first run asks for an address and does not bake a host`;
+  } catch (error) {
+    await fetch(`${ctx.instance.bridgeUrl}/invoke/set_servers`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ servers: [url] }),
+    }).catch(() => {});
+    throw error;
+  }
+}
+
 async function spriteMotion(page) {
   await page.locator(".spr.st-working").first().waitFor({ timeout: 15000 });
   return page.locator(".spr.st-working .sb").first().evaluate((el) => getComputedStyle(el).animationName);
@@ -2545,6 +2582,7 @@ const CHECKS = [
   { feature: "settings", id: "settings-reject", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkReject },
   { feature: "settings", id: "settings-quit", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkQuit },
   { feature: "settings", id: "settings-save", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkSave },
+  { feature: "settings", id: "settings-setup", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkSetup },
   { feature: "motion", id: "motion-reduced", when: "--server mock --sample demo", applies: demo, browser: "reduced", run: checkReduced },
   { feature: "motion", id: "motion-restored", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkRestored },
   { feature: "providers", id: "providers-mixed", when: "--server binary --sample mixed", applies: mixed, browser: "page", run: checkProviders },

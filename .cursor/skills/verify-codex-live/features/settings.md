@@ -7,6 +7,7 @@ The server URL lives in the Advanced window, never on the LCD. Every URL is merg
 - `settings-reject` keeps the editor open and shows the error for an empty list and for `ftp://files.example`.
 - `settings-quit` shows QUIT GROKAGATCHI on its own row under Save. The drive does not press it.
 - `settings-save` saves a trimmed, de-duplicated list. The LIVE badge names the first URL. The drive then restores the original list.
+- `settings-setup` starts from a fresh config with no server. The LCD says "Paste the server address your bot gave you" and Advanced is where you paste and Test. No host is baked in. Saving the launched URL brings the grid back.
 
 ## How to get to it (user POV)
 
@@ -25,9 +26,11 @@ Preconditions:
 - **Reject.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive settings`. Open the gear. Save a blank list. The error reads `add at least one server URL`. Save `ftp://files.example`. The error reads `ftp://files.example: must be an http:// or https:// URL`, and the textarea still contains that value. Evidence gains `settings-error.png`.
 - **Quit.** QUIT GROKAGATCHI is visible. Leave it unpressed. The bridge still reports that quit was not requested.
 - **Save.** Enter the current URL with a trailing slash and a duplicate line, plus `https://box.example`. Save. The playground returns, the LIVE badge's tooltip is the URL without the slash, and reopening settings shows exactly those two lines. Save the original URL alone so the next drive sees the launched server. Evidence gains `settings.png`.
+- **Setup.** A fresh config has an empty server list. The LCD reads "Paste the server address your bot gave you" and has no host. Advanced opens with an empty URL field and a Test button. Saving the launched URL returns to the working grid.
 
 ## Gotchas
 
 - On the real app, QUIT GROKAGATCHI exits the process. This drive only checks that the button is there.
 - A failed save must not wipe the textarea. The drive asserts the rejected `ftp://` value is still in the field.
 - The error sentences are the ones `set_servers` returns: empty list, or a URL whose scheme is not http or https.
+- A missing config file is an empty list. Loading does not write, so a URL already saved on disk stays there. The fresh-config check is `fresh_config_has_no_host`.

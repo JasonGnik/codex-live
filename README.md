@@ -76,7 +76,7 @@ macOS will refuse an unsigned app from the internet until you right-click it, ch
 xattr -dr com.apple.quarantine "/Applications/Grokagatchi.app"
 ```
 
-On the Settings page, list every server URL, one per line. The default is `https://codex-live-box.tail380a71.ts.net`. The app stores that list in the OS config directory (`dirs`), for example `~/Library/Application Support/dev.jasongnik.grokagatchi/config.json` on macOS.
+There is no default server. On first launch, with nothing saved yet, the device says "Paste the server address your bot gave you" and opens Advanced, where you paste that address and choose Test. A list already saved in the OS config directory is left as it is. That file is `config.json` under the app config dir (`dirs`), for example `~/Library/Application Support/dev.jasongnik.grokagatchi/config.json` on macOS.
 
 ## Bot names
 

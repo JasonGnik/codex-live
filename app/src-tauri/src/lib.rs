@@ -310,7 +310,8 @@ pub fn run() {
             let config = config::load(app.handle());
             let (servers, rx) = watch::channel(config.servers.clone());
             let (recent_tx, recent_rx) = watch::channel(true);
-            let shared: feed::Shared = Arc::new(Mutex::new(feed::initial(&config.servers[0])));
+            let lead = config.servers.first().map(String::as_str).unwrap_or("");
+            let shared: feed::Shared = Arc::new(Mutex::new(feed::initial(lead)));
             let retry = Arc::new(feed::WakeSignal::new());
 
             let window = app.get_webview_window("main").expect("main window");

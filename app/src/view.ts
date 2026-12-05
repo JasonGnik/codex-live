@@ -784,6 +784,15 @@ export function applyEdit(appearance: LocalSettings, snap: FeedSnapshot | undefi
   return { ...appearance, characters };
 }
 
+export function setupView(): Sections {
+  return {
+    head: `<div class="v-hd"><span class="v-t">SETUP</span></div>`,
+    body:
+      `<div class="vemp"><div class="t1" data-k="setup">Paste the server address your bot gave you</div>` +
+      `<div class="gh"><button type="button" class="adv" data-act="advanced" data-tauri-drag-region="false">Advanced…</button></div></div>`,
+  };
+}
+
 export function offlineView(snap: FeedSnapshot, stalled = false): Sections {
   const offline = snap.status === "offline";
   const sprite = spriteFor("Grokagatchi");
@@ -812,7 +821,7 @@ export function advancedHtml(servers: string, status: string, error: string, lau
     `${status ? `<div class="ok">${esc(status)}</div>` : ""}` +
     `${error ? `<div class="settings err">${esc(error)}</div>` : ""}` +
     `${test ? `<div class="note">Test result</div><div class="settings err" data-k="test">${esc(test)}</div>` : ""}` +
-    `<div class="note">Only change this if your Grokagatchi server runs somewhere else. Never shown on the device.</div>` +
+    `<div class="note">Paste the server address your bot gave you. Never shown on the device.</div>` +
     `<button type="button" class="login" data-act="login" aria-pressed="${launch ? "true" : "false"}">Launch at login</button>` +
     `<div class="bt"><button type="button" data-adv="reset">Reset</button><button type="button" data-adv="test">Test</button>` +
     `<button type="button" class="p" data-act="save">Save</button></div>` +

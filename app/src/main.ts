@@ -9,7 +9,7 @@ import { applyChrome, type WindowState } from "./chrome";
 import { applyControl, canGoBack, controlFor, device as fresh, jumpPage, openBot, selectRow, stepScale, turnLog, turnSheet, type Control, type Device } from "./machine";
 import { duration, splitBots, type Config, type FeedSnapshot } from "./model";
 import { DEFAULT_SHELL_ID, installShell, paintCharm, type LocalSettings } from "./shell";
-import { advancedHtml, alertKey, applyEdit, controlContext, deviceView, idsFor, offlineView, type ScreenInput } from "./view";
+import { advancedHtml, alertKey, applyEdit, controlContext, deviceView, idsFor, offlineView, setupView, type ScreenInput } from "./view";
 
 const deviceEl = document.getElementById("device")!;
 if (new URLSearchParams(location.search).get("panel") === "advanced") {
@@ -20,6 +20,7 @@ installShell(deviceEl, appearance.shell);
 const root = document.getElementById("app")!;
 let snap: FeedSnapshot | undefined;
 let config: Config = { servers: [] };
+let configReady = false;
 let chrome: WindowState = {
   placement: "expanded",
   x: null,
@@ -93,6 +94,12 @@ function render() {
   paintCharm(snap, appearance.characters);
   paintAdvanced();
   if (!ticking() || !snap) return;
+  if (configReady && config.servers.length === 0) {
+    patch("v empty", setupView());
+    syncButtons();
+    if (document.body.dataset.surface === "screen") void fit();
+    return;
+  }
   noteConnection(snap);
   const offline = snap.status === "offline" || !snap.summary;
   if (offline && ui.page !== "settings" && ui.page !== "friends") patch("v empty", offlineView(snap, stalled && snap.status !== "offline"));
@@ -713,6 +720,7 @@ async function start() {
     // Lemon Pop stays. A missing settings file must not blank the LCD.
   }
   config = await invoke<Config>("get_config");
+  configReady = true;
   if (!snap) snap = await invoke<FeedSnapshot>("feed_snapshot");
   render();
   void document.fonts?.ready.then(() => {
