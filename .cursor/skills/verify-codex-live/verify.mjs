@@ -2975,6 +2975,15 @@ async function checkCloudPrefixes(ctx) {
   return `${cloud.length} cloud ids, ${local.length} local ids`;
 }
 
+function taskClock(iso, now) {
+  const mins = Math.floor((now - Date.parse(iso)) / 60000);
+  if (!Number.isFinite(mins) || mins < 1) return "just now";
+  if (mins < 60) return `${mins} min`;
+  const hours = Math.floor(mins / 60);
+  const rest = mins % 60;
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
+}
+
 async function checkCloudActiveNap(ctx) {
   const full = await cloudSummary(ctx.instance);
   const active = await activeSummaryOf(ctx.instance);
@@ -2993,16 +3002,23 @@ async function checkCloudActiveNap(ctx) {
   await openCloudBot(ctx.page, "grokagatchi");
   const drill = await ctx.page.locator(".lcd").innerText();
   if (!drill.includes("Running in the cloud")) throw new Error(drill);
+  if (!drill.includes("Started a run")) throw new Error(drill);
+  const runClock = taskClock(working.started_at, Date.now());
+  const launchClock = taskClock("2026-12-04T09:50:00.000Z", Date.now());
+  if (!drill.includes(`${runClock} on task`) && !drill.includes(`${taskClock(working.started_at, Date.now() - 60_000)} on task`)) {
+    throw new Error(`expected ${runClock} on task\n${drill}`);
+  }
+  if (launchClock !== runClock && drill.includes(`${launchClock} on task`)) throw new Error(drill);
   if (!drill.includes("3110 tokens this run")) throw new Error(drill);
   if (!drill.includes("from cache")) throw new Error(drill);
   if (drill.includes("HELPERS")) throw new Error("a cloud agent rendered as a helper");
-  await ctx.page.locator("[data-nav=main]").click();
-  await ctx.page.locator(".hit[data-act=page]").click();
+  await ctx.page.locator('.v-dots button[data-dot="sleeping"]').click();
   await ctx.page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
   await ctx.page.locator("[data-bot='Grok Build']").waitFor({ timeout: 15000 });
   await ctx.page.locator("[data-bot='Grok Build']").click();
   const slept = await ctx.page.locator(".lcd").innerText();
   if (!slept.includes("Opened a pull request")) throw new Error(slept);
+  if (!slept.includes("14 min on task") || !slept.includes("Finished · 14 min")) throw new Error(slept);
   if (slept.includes("HELPERS")) throw new Error("a finished cloud agent rendered as a helper");
   await capture(ctx.page, ctx.evidence, "cloud");
   return "working cloud bots stay on Main; the finished one sleeps";
