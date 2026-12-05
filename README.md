@@ -1,18 +1,63 @@
 # codex-live
 
 Live view of Codex (later Grok Build and Claude Code) agent sessions, sub-agents and token
-usage. Today this repo contains the **read-only JSON/SSE backend** only. The Mac popup (a pixel-character
-playground, probably Tauri v2) will live in a future `app/` or `crates/` member and consume
-this feed. No UI is built here yet.
+usage. `crates/` is the read-only JSON/SSE backend. `app/` is the Mac menu-bar popup: a
+pixel-character playground that consumes that feed.
 
 ```
 crates/
   codex-live-types/    shared serde types + generated schema.json (reuse from Rust UIs; or codegen from the schema)
   codex-live-server/   axum + rusqlite(bundled) server: /health, /summary, /events
+app/                   Tauri v2 menu-bar popup (macOS tray; plain window elsewhere)
 fixtures/              sanitized Codex DB + 3 rollouts (used by tests)
 samples/               committed /summary output generated from the fixtures
 scripts/secret_scan.py CI scan: no secrets, emails, auth.json keys or prompt text in committed data
 ```
+
+## Popup app
+
+Tauri v2, vanilla TypeScript. On macOS it is a menu-bar app: tray icon, no Dock icon, the window
+drops under the tray and hides when it loses focus. Windows and Linux get a normal window from the
+same code. The webview never calls the server. Rust opens `GET /events?delta=true`, folds each
+delta into a `Summary`, and sends the UI a snapshot. Sprites and state animations come from Design
+Studio's `sprites.json` and keyframes, committed under `app/src/`.
+
+```bash
+cd app
+npm ci
+npm run tauri dev          # needs a running server; see below
+node scripts/mock-server.mjs --demo     # sample cast on 127.0.0.1:8787, no real sessions
+node scripts/mock-server.mjs --file ../../samples/summary.fixtures-live.json
+```
+
+Regenerate the TypeScript wire types after a schema change:
+
+```bash
+cd app && npm run gen:types    # reads crates/codex-live-types/schema.json
+```
+
+### Server list
+
+The app stores a JSON config (`servers`: absolute `http`/`https` URLs, first one is streamed) in
+the OS config dir: `~/Library/Application Support/dev.jasongnik.codexlive/config.json` on macOS.
+The default is `https://codex-live-box.tail380a71.ts.net`. Edit it from the gear icon. If that
+host is unreachable the window says so and shows the URL and the error; it keeps retrying.
+
+### Install the Mac build
+
+GitHub Actions (`.github/workflows/macos-app.yml`) builds an unsigned Apple Silicon `.app` and
+`.dmg` on `macos-latest` and uploads them as artifacts, on pull requests and on tags. Download the
+artifact, open the dmg, and copy `Codex Live.app` out.
+
+macOS blocks an unsigned app downloaded from the internet. Either right-click the app, choose
+**Open**, then **Open** again, or clear the quarantine flag:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Codex Live.app"
+```
+
+The CI bundle is ad-hoc signed (`signingIdentity: "-"`), which is still not a Developer ID
+signature. Expect the same Gatekeeper prompt.
 
 ## Build and run
 
