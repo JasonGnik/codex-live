@@ -28,6 +28,8 @@ pub fn active_ids(agents: &[Agent], now_ms: i64, window_ms: i64) -> HashSet<Stri
             if let Some(parent) = &agent.parent_id {
                 if ids.contains(parent) {
                     ids.insert(agent.id.clone());
+                } else if locally_or_cloud_active(agent, now_ms, window_ms) {
+                    ids.insert(parent.clone());
                 }
             }
         }

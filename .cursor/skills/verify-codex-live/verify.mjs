@@ -2865,7 +2865,10 @@ async function checkCloudStatus(ctx) {
   const summary = await cloudSummary(ctx.instance);
   const working = agentById(summary, "grok:bc-working");
   if (working.state !== "working" || working.plain_activity !== "Editing src/app.ts") throw new Error(JSON.stringify(working));
-  if (working.bot !== "grokagatchi" || working.git_branch !== "cursor/cloud-feed") throw new Error(working.bot);
+  if (working.bot !== "Grok Build" || working.nickname !== "grokagatchi" || working.parent_id !== "grok:cloud-hub") {
+    throw new Error(JSON.stringify({ bot: working.bot, nickname: working.nickname, parent: working.parent_id }));
+  }
+  if (working.git_branch !== "cursor/cloud-feed") throw new Error(working.git_branch);
   if (working.status !== "working" || working.children?.length || working.parent_id) throw new Error("working cloud agent is a helper");
   if (working.started_at !== "2026-12-04T21:35:00.000Z") throw new Error(`started_at ${working.started_at}`);
   const logText = (working.recent_log ?? []).map((line) => line.text).join("\n");
@@ -2877,7 +2880,7 @@ async function checkCloudStatus(ctx) {
   const done = agentById(summary, "grok:bc-done");
   if (done.state !== "done" || done.plain_activity !== "Opened a pull request") throw new Error(done.plain_activity);
   if (done.pr_url !== "https://github.com/example/grokagatchi/pull/7") throw new Error(done.pr_url);
-  if (done.bot !== "Grok Build") throw new Error(done.bot);
+  if (done.bot !== "Grok Build" || done.parent_id !== "grok:cloud-hub") throw new Error(`${done.bot} ${done.parent_id}`);
   if (done.started_at !== "2026-12-04T21:35:50.000Z" || done.ended_at !== "2026-12-04T21:49:50.000Z") {
     throw new Error(`${done.started_at} ${done.ended_at}`);
   }
@@ -2891,8 +2894,8 @@ async function checkCloudStatus(ctx) {
   if (failed.state !== "error" || failed.liveness !== "inactive" || failed.plain_activity !== "Run failed") {
     throw new Error(`${failed.state} ${failed.liveness} ${failed.plain_activity}`);
   }
-  if (failed.bot !== "Grok Build · Runner" || failed.children?.length || failed.parent_id) {
-    throw new Error(`error bot ${failed.bot}`);
+  if (failed.bot !== "Grok Build" || failed.nickname !== "Runner" || failed.parent_id !== "grok:cloud-hub") {
+    throw new Error(`error bot ${failed.bot} ${failed.nickname} ${failed.parent_id}`);
   }
   const archived = agentById(summary, "grok:bc-archived");
   if (archived.state !== "done" || archived.plain_activity !== "Archived") throw new Error(archived.plain_activity);
