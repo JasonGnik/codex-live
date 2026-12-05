@@ -122,19 +122,28 @@ pub fn apply_resize_policy<R: Runtime>(
     }
     if chrome.screen {
         window
-            .set_min_size(Some(LogicalSize::new(window::SCREEN_W, 72.0)))
-            .map_err(err)?;
-        window
-            .set_max_size(Some(LogicalSize::new(window::SCREEN_W * 2.0, 1200.0)))
-            .map_err(err)?;
-    } else {
-        window
-            .set_min_size(Some(LogicalSize::new(window::SHELL_W, window::SHELL_H)))
+            .set_min_size(Some(LogicalSize::new(
+                window::SCREEN_W * window::SCREEN_SCALE_MIN,
+                72.0 * window::SCREEN_SCALE_MIN,
+            )))
             .map_err(err)?;
         window
             .set_max_size(Some(LogicalSize::new(
-                window::SHELL_W * 2.0,
-                window::SHELL_H * 2.0,
+                window::SCREEN_W * window::SCREEN_SCALE_MAX,
+                1200.0,
+            )))
+            .map_err(err)?;
+    } else {
+        window
+            .set_min_size(Some(LogicalSize::new(
+                window::SHELL_W * window::SHELL_SCALE_MIN,
+                window::SHELL_H * window::SHELL_SCALE_MIN,
+            )))
+            .map_err(err)?;
+        window
+            .set_max_size(Some(LogicalSize::new(
+                window::SHELL_W * window::SHELL_SCALE_MAX,
+                window::SHELL_H * window::SHELL_SCALE_MAX,
             )))
             .map_err(err)?;
     }

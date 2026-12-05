@@ -536,9 +536,14 @@ document.addEventListener(
   true,
 );
 
+const SCALE_MIN = 0.7;
+const SCALE_MAX = 2;
+const SCALE_DEFAULT = 1;
+
 function clampScale(scale: number, screenMode: boolean) {
-  if (!Number.isFinite(scale)) return screenMode ? 1.75 : 1;
-  return Math.min(2, Math.max(1, Math.round(scale * 100) / 100));
+  const fallback = screenMode ? 1.75 : SCALE_DEFAULT;
+  if (!Number.isFinite(scale)) return fallback;
+  return Math.min(SCALE_MAX, Math.max(SCALE_MIN, Math.round(scale * 100) / 100));
 }
 
 let grip: { x: number; y: number; start: number; baseW: number; baseH: number; corner: string; screen: boolean; next: number } | null = null;

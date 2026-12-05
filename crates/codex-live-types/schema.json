@@ -97,6 +97,13 @@
             "null"
           ]
         },
+        "goal": {
+          "description": "Pull request title. The bot page shows it as this agent's goal. Local sessions leave it unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -144,6 +151,13 @@
           "default": "",
           "type": "string"
         },
+        "pr_url": {
+          "description": "Pull request URL from a cloud run. Local sessions leave this unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "provider": {
           "$ref": "#/definitions/Provider"
         },
@@ -165,6 +179,14 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "source": {
+          "description": "`cli` for a local session, `cloud` for Grok Build cloud or Codex cloud. Omitted on the wire when `cli`, so older snapshots still parse.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SessionOrigin"
+            }
           ]
         },
         "started_at": {
@@ -201,6 +223,12 @@
     "AgentState": {
       "description": "What the agent is doing right now, derived from rollout events plus process liveness.",
       "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "unknown"
+          ]
+        },
         {
           "description": "Live, and the last event is a tool call / command still in progress.",
           "type": "string",
@@ -245,7 +273,8 @@
         "none",
         "finished",
         "error",
-        "needs_you"
+        "needs_you",
+        "unknown"
       ]
     },
     "BotSummary": {
@@ -361,6 +390,13 @@
         },
         "version": {
           "type": "string"
+        },
+        "warnings": {
+          "description": "Non-secret cloud-source problems (CLI missing, not logged in, key rejected). Empty when every configured cloud source is quiet. Omitted on the wire then, so a feed with no cloud key keeps the previous health shape.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -370,7 +406,8 @@
         {
           "type": "string",
           "enum": [
-            "inactive"
+            "inactive",
+            "unknown"
           ]
         },
         {
@@ -402,7 +439,7 @@
           "$ref": "#/definitions/LogKind"
         },
         "text": {
-          "description": "At most ~80 characters, secrets redacted.",
+          "description": "Secrets redacted. Most lines are about 80 characters. A cloud activity row can be longer so a few commit subjects fit.",
           "type": "string"
         },
         "ts": {
@@ -438,7 +475,8 @@
             "search",
             "deploy",
             "plan",
-            "finish"
+            "finish",
+            "unknown"
           ]
         },
         {
@@ -496,7 +534,8 @@
         "codex",
         "claude",
         "gemini",
-        "grok"
+        "grok",
+        "unknown"
       ]
     },
     "RateLimits": {
@@ -581,6 +620,15 @@
         }
       }
     },
+    "SessionOrigin": {
+      "description": "Where the session was observed. Local files are `cli`. A cloud API or `codex cloud` task is `cloud`. Absent on the wire means `cli`.\n\nLiveness for `cloud` comes from that source. The 120s local window does not apply.",
+      "type": "string",
+      "enum": [
+        "cli",
+        "cloud",
+        "unknown"
+      ]
+    },
     "SourceStatus": {
       "type": "object",
       "required": [
@@ -604,6 +652,14 @@
         },
         "provider": {
           "$ref": "#/definitions/Provider"
+        },
+        "source": {
+          "description": "`cloud` when this row is the cloud API or CLI, not the local session files. Omitted on the wire for local sources.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SessionOrigin"
+            }
+          ]
         }
       }
     },
@@ -666,7 +722,8 @@
       "enum": [
         "done",
         "current",
-        "todo"
+        "todo",
+        "unknown"
       ]
     },
     "Summary": {
@@ -863,11 +920,12 @@
         {
           "type": "string",
           "enum": [
-            "none"
+            "none",
+            "unknown"
           ]
         },
         {
-          "description": "Breakdown from the newest rollout `token_count` event.",
+          "description": "Breakdown from the newest rollout `token_count` event, or from a cloud usage payload mapped onto the same split (cached, output, total). `uncached_input` stays 0 when the API has not separated fresh input from cache.",
           "type": "string",
           "enum": [
             "rollout"

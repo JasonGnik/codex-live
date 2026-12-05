@@ -20,6 +20,10 @@ regex = "1"
 clap = { version = "4", features = ["derive", "env"] }
 tempfile = "3"
 dirs = "5"
+# `tls` is rustls. `url` stays pinned at 2.5.0: 2.5.2 and later pull idna 1,
+# which needs a Rust newer than this crate's 1.85 MSRV.
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
+url = "=2.5.0"
 
 [target.'cfg(windows)'.dependencies]
 sysinfo = "0.33"

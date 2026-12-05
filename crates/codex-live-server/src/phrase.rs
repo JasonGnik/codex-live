@@ -8,6 +8,7 @@
 //! that already passed [`redact::clean`].
 
 use crate::redact::clean;
+use crate::runline::{self, RunLine};
 use codex_live_types::{AgentState, Attention, LogEntry, LogKind, Provider, Step, StepStatus};
 use serde_json::Value;
 
@@ -28,7 +29,8 @@ enum Class {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Observation {
     pub tool: String,
-    pub command: String,
+    /// Allowlisted program and subcommand. The raw command is not stored.
+    pub run: Option<RunLine>,
     pub file: String,
     pub file_count: u32,
     pub thinking: bool,
@@ -54,7 +56,7 @@ impl Observation {
                 self.waiting = false;
                 self.thinking = false;
                 self.tool = name.to_string();
-                self.command = command_from(input);
+                self.run = command_from(input);
                 let files = files_from(input);
                 self.file_count = files.len() as u32;
                 self.file = files.into_iter().next().unwrap_or_default();
@@ -82,7 +84,7 @@ impl Observation {
         self.waiting = false;
         self.thinking = false;
         self.tool = name.to_string();
-        self.command.clear();
+        self.run = None;
         self.file_count = files.len() as u32;
         self.file = files.into_iter().next().unwrap_or_default();
         let _ = provider;
@@ -91,7 +93,7 @@ impl Observation {
     pub fn note_thinking(&mut self) {
         self.thinking = true;
         self.tool.clear();
-        self.command.clear();
+        self.run = None;
         self.file.clear();
         self.file_count = 0;
     }
@@ -101,7 +103,7 @@ impl Observation {
         self.waiting = false;
         self.thinking = false;
         self.tool.clear();
-        self.command.clear();
+        self.run = None;
         self.file.clear();
         self.file_count = 0;
     }
@@ -136,7 +138,7 @@ pub fn describe(
 }
 
 fn phrase_for(provider: Provider, obs: &Observation, state: AgentState) -> String {
-    if let Some(line) = command_phrase(&obs.command) {
+    if let Some(line) = command_phrase(obs.run) {
         return line.to_string();
     }
     if !obs.tool.is_empty() {
@@ -213,58 +215,45 @@ fn class_for(provider: Provider, name: &str) -> Class {
             "approval" | "request_user_input" | "ask_user" => Class::Approval,
             _ => Class::Other,
         },
+        Provider::Unknown => Class::Other,
     }
 }
 
-fn command_phrase(command: &str) -> Option<&'static str> {
-    if command.is_empty() {
-        return None;
-    }
-    let c = command.to_ascii_lowercase();
-    const TESTS: &[&str] = &[
-        "cargo test",
-        "cargo nextest",
-        "npm test",
-        "pnpm test",
-        "yarn test",
-        "bun test",
-        "pytest",
-        "go test",
-        "vitest",
-        "jest",
-    ];
-    if TESTS.iter().any(|needle| c.contains(needle)) {
+fn command_phrase(run: Option<RunLine>) -> Option<&'static str> {
+    let run = run?;
+    let program = run.program.as_str();
+    let sub = run.sub.map(|word| word.as_str());
+    if matches!(program, "pytest" | "vitest" | "jest" | "cargo-test") {
         return Some("Running tests");
     }
-    if c.contains("gh pr create") || c.contains("gh pr edit") || c.contains("hub pull-request") {
+    if matches!(sub, Some("test" | "nextest"))
+        && matches!(
+            program,
+            "cargo"
+                | "npm"
+                | "pnpm"
+                | "yarn"
+                | "bun"
+                | "go"
+                | "make"
+                | "python"
+                | "python3"
+                | "node"
+        )
+    {
+        return Some("Running tests");
+    }
+    if program == "gh" && sub == Some("pr") {
+        return Some("Opening a PR");
+    }
+    if program == "hub" && matches!(sub, Some("pull-request") | Some("pr")) {
         return Some("Opening a PR");
     }
     None
 }
 
-fn command_from(input: &Value) -> String {
-    let Some(map) = object(input) else {
-        return String::new();
-    };
-    for key in ["command", "cmd"] {
-        let text = match map.get(key) {
-            Some(Value::String(s)) => s.clone(),
-            Some(Value::Array(parts)) => flatten_argv(parts),
-            _ => String::new(),
-        };
-        if !text.is_empty() {
-            return clip(&clean(&text));
-        }
-    }
-    String::new()
-}
-
-fn flatten_argv(parts: &[Value]) -> String {
-    let parts: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
-    match parts.as_slice() {
-        [_, flag, script] if matches!(*flag, "-c" | "-lc" | "-ic") => (*script).to_string(),
-        _ => parts.join(" "),
-    }
+fn command_from(input: &Value) -> Option<RunLine> {
+    runline::parse(&runline::command_blob(input)?)
 }
 
 fn files_from(input: &Value) -> Vec<String> {
@@ -391,7 +380,7 @@ pub fn activity_log(entries: Vec<LogEntry>) -> Vec<LogEntry> {
         let Some((kind, text)) = map_activity(entry.kind, &entry.text) else {
             continue;
         };
-        let text = clip_chars(&text, ACTIVITY_TEXT);
+        let text = clip_chars(&clean(&text), ACTIVITY_TEXT);
         if is_filler(&text) {
             continue;
         }
@@ -431,6 +420,7 @@ fn map_activity(kind: LogKind, text: &str) -> Option<(LogKind, String)> {
         | LogKind::Plan
         | LogKind::Finish
         | LogKind::Ask => Some((kind, text.to_string())),
+        LogKind::Unknown => None,
         LogKind::SessionStart => Some((LogKind::Start, String::new())),
         LogKind::Complete => Some((LogKind::Finish, String::new())),
         LogKind::Error => Some((LogKind::Error, text.to_string())),
@@ -492,12 +482,8 @@ fn short_command(command: &str) -> String {
     if command.is_empty() {
         return String::new();
     }
-    let cut = command.split(" && ").next().unwrap_or(command).trim();
-    clip_chars(cut, 60)
-}
-
-fn clip(s: &str) -> String {
-    clip_chars(s, 240)
+    // Second gate: even a log line that still holds the raw command is reduced here.
+    runline::feed_text(command)
 }
 
 fn clip_chars(s: &str, max: usize) -> String {
@@ -736,7 +722,7 @@ mod tests {
         assert_eq!(log[0].kind, LogKind::Edit);
         assert_eq!(log[0].text, "feed.rs");
         assert_eq!(log[1].kind, LogKind::Run);
-        assert_eq!(log[1].text, "cargo test -p jobs");
+        assert_eq!(log[1].text, "Ran cargo test");
         assert_eq!(log[2].kind, LogKind::Spawn);
         assert_eq!(log[2].text, "a helper");
         assert_eq!(log[3].kind, LogKind::Error);

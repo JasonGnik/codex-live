@@ -85,6 +85,7 @@ impl SessionSource for ClaudeSource {
                 .collect(),
             status: SourceStatus {
                 provider: Provider::Claude,
+                source: codex_live_types::SessionOrigin::Cli,
                 ok: true,
                 process_scan: proc_ok,
                 error: None,
@@ -100,6 +101,7 @@ impl SessionSource for ClaudeSource {
             store_readable: dir.is_dir(),
             sessions_dir: dir.is_dir(),
             process_scan: self.proc_root.as_deref().is_some_and(procfs::proc_readable),
+            warning: None,
         }
     }
 }
@@ -287,7 +289,8 @@ fn note_content(acc: &mut Acc, content: &Value, ts: &str) {
                 let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
                 let input = block.get("input").cloned().unwrap_or(Value::Null);
                 acc.observation.note_tool(Provider::Claude, name, &input);
-                acc.push(LogKind::Tool, name, ts, LastEvent::ToolRunning);
+                let text = crate::runline::tool_line(name, &input);
+                acc.push(LogKind::Tool, &text, ts, LastEvent::ToolRunning);
             }
             "tool_result" => {
                 acc.observation.note_thinking();

@@ -157,9 +157,9 @@ pub const SHELL_H: f64 = 500.0;
 /// Screen-only frame before the page reflows: 300px LCD plus the 8px padding.
 pub const SCREEN_W: f64 = 316.0;
 pub const SCREEN_H: f64 = 300.0;
-pub const SHELL_SCALE_MIN: f64 = 1.0;
+pub const SHELL_SCALE_MIN: f64 = 0.7;
 pub const SHELL_SCALE_MAX: f64 = 2.0;
-pub const SCREEN_SCALE_MIN: f64 = 1.0;
+pub const SCREEN_SCALE_MIN: f64 = 0.7;
 pub const SCREEN_SCALE_MAX: f64 = 2.0;
 
 fn shell_scale_default() -> Scale {
@@ -469,11 +469,11 @@ mod tests {
         assert_eq!(chrome.frame().width, 800);
         assert_eq!(chrome.frame().height, 1000);
         chrome.note_resize(100.0, 100.0);
-        assert_eq!(chrome.scale, 1.0);
+        assert_eq!(chrome.scale, 0.7);
         chrome.placement = Placement::Collapsed;
         let (changed, snap) = chrome.note_resize(200.0, 200.0);
         assert!(!changed);
-        assert_eq!(chrome.scale, 1.0);
+        assert_eq!(chrome.scale, 0.7);
         assert_eq!(
             snap,
             Some(Frame {
@@ -501,13 +501,13 @@ mod tests {
         };
         chrome.note_resize(520.0, 700.0);
         assert!(chrome.scale.get() < 1.5, "{}", chrome.scale.get());
-        assert!(chrome.scale.get() >= 1.0);
+        assert!(chrome.scale.get() >= SHELL_SCALE_MIN);
         let frame = chrome.frame();
         assert!(frame.width < 600, "{}", frame.width);
         assert_eq!(frame.width * 5, frame.height * 4);
         chrome.note_resize(80.0, 90.0);
-        assert_eq!(chrome.scale, 1.0);
-        assert_eq!(chrome.frame().width, 400);
+        assert_eq!(chrome.scale, 0.7);
+        assert_eq!(chrome.frame().width, 280);
 
         let mut screen = WindowChrome {
             screen: true,
@@ -518,7 +518,7 @@ mod tests {
         assert!(screen.screen_scale.get() < 1.5, "{}", screen.screen_scale.get());
         assert!(screen.screen_scale.get() >= 1.0);
         screen.note_resize(100.0, 400.0);
-        assert_eq!(screen.screen_scale, 1.0);
+        assert_eq!(screen.screen_scale, 0.7);
     }
 
     #[test]

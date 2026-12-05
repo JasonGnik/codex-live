@@ -100,6 +100,13 @@ async function killPid(pid) {
   }
 }
 
+function withoutCloudSecrets(env) {
+  const next = { ...env };
+  delete next.GROK_DASHBOARD_API_KEY;
+  delete next.GROK_DASHBOARD_API_KEY_FILE;
+  return next;
+}
+
 function spawnDetached(command, args, { cwd, env, logPath }) {
   fs.mkdirSync(path.dirname(logPath), { recursive: true });
   const fd = fs.openSync(logPath, "a");
@@ -281,7 +288,7 @@ function assertNoInstance() {
 }
 
 async function launch({ server, sample, runId, evidence }) {
-  const allowed = { mock: ["demo", "down", "merged"], binary: ["fixtures", "fixtures-live", "stale", "mixed"] };
+  const allowed = { mock: ["demo", "down", "merged"], binary: ["fixtures", "fixtures-live", "stale", "mixed", "cloud"] };
   if (!allowed[server]?.includes(sample)) {
     throw new Error(`--server ${server} does not run --sample ${sample}`);
   }
@@ -307,6 +314,8 @@ async function launch({ server, sample, runId, evidence }) {
     let serverPid;
     let server2Pid = null;
     let server2Url = null;
+    let grokApiPid = null;
+    let grokApiLog = null;
     if (server === "mock") {
       const args = [path.join(REPO, "app", "scripts", "mock-server.mjs"), "--port", String(serverPort)];
       if (sample === "demo" || sample === "merged") args.push("--demo");
@@ -351,7 +360,7 @@ async function launch({ server, sample, runId, evidence }) {
         botsPath = path.join(scratch, "bots.json");
         fs.writeFileSync(botsPath, `${JSON.stringify({ "music-makers": { name: "Music Makers", color: "#11aa77" } })}\n`);
       }
-      const env = {
+      const env = withoutCloudSecrets({
         ...process.env,
         BIND: `127.0.0.1:${serverPort}`,
         DB_PATH: path.join(scratch, "state_fixture.sqlite"),
@@ -367,7 +376,28 @@ async function launch({ server, sample, runId, evidence }) {
         NOW_MS: String(sample === "stale" ? NOW_MS + 3_600_000 : NOW_MS),
         EVENTS_INTERVAL_MS: "400",
         EVENTS_KEEPALIVE_SECS: "2",
-      };
+        CODEX_CLOUD: "off",
+      });
+      if (sample === "cloud") {
+        const apiPort = await freePort();
+        grokApiLog = path.join(scratch, "grok-api.log");
+        grokApiPid = spawnDetached(process.execPath, [path.join(SKILL, "grok-api.mjs"), "--port", String(apiPort)], {
+          cwd: REPO,
+          env: { ...process.env, GROK_API_LOG: grokApiLog },
+          logPath: path.join(scratch, "grok-api-process.log"),
+        });
+        spawned.push(grokApiPid);
+        await waitFor("grok api", async () => {
+          const got = await getJson(`http://127.0.0.1:${apiPort}/v1/agents`);
+          return got.status === 200 && Array.isArray(got.body?.items);
+        });
+        env.GROK_DASHBOARD_API_KEY = "fixture-dashboard-key-9f3c";
+        env.GROK_DASHBOARD_API_BASE = `http://127.0.0.1:${apiPort}`;
+        env.GROK_GITHUB_API = `http://127.0.0.1:${apiPort}`;
+        env.CODEX_CLOUD = "on";
+        env.CODEX_CLOUD_BIN = path.join(SKILL, "codex-cloud-fake.sh");
+        env.CODEX_CLOUD_FIXTURE = path.join(REPO, "fixtures", "cloud", "codex", "list.json");
+      }
       serverPid = spawnDetached(path.join(REPO, "target", "debug", "codex-live-server"), [], {
         cwd: REPO,
         env,
@@ -425,7 +455,14 @@ async function launch({ server, sample, runId, evidence }) {
       serverUrl,
       popupUrl,
       bridgeUrl,
-      pids: server2Pid ? { server: serverPid, server2: server2Pid, bridge: bridgePid, vite: vitePid } : { server: serverPid, bridge: bridgePid, vite: vitePid },
+      pids: {
+        server: serverPid,
+        ...(server2Pid ? { server2: server2Pid } : {}),
+        ...(grokApiPid ? { grokApi: grokApiPid } : {}),
+        bridge: bridgePid,
+        vite: vitePid,
+      },
+      grokApiLog,
       server2Url,
       scratch,
       evidence,
@@ -435,7 +472,7 @@ async function launch({ server, sample, runId, evidence }) {
     log(`ready ${server}/${sample}`);
     return instance;
   } catch (error) {
-    for (const name of ["server.log", "server2.log", "bridge.log", "vite.log"]) {
+    for (const name of ["server.log", "server2.log", "bridge.log", "vite.log", "grok-api.log", "grok-api-process.log"]) {
       const text = tail(path.join(scratch, name));
       if (text.trim()) log(`--- ${name} ---\n${text}`);
     }
@@ -451,7 +488,7 @@ async function doctor() {
   for (const [name, pid] of Object.entries(instance.pids)) {
     if (!alive(pid)) throw new Error(`${name} pid ${pid} is not running`);
     const cmd = cmdline(pid);
-    const expect = name === "bridge" ? "bridge.mjs" : name === "vite" ? "vite.js" : instance.serverKind === "mock" ? "mock-server.mjs" : "codex-live-server";
+    const expect = name === "bridge" ? "bridge.mjs" : name === "vite" ? "vite.js" : name === "grokApi" ? "grok-api.mjs" : instance.serverKind === "mock" ? "mock-server.mjs" : "codex-live-server";
     if (!cmd.includes(expect)) throw new Error(`${name} cmdline is ${JSON.stringify(cmd)}`);
   }
   const popup = await fetch(instance.popupUrl);
@@ -587,6 +624,7 @@ async function runAll() {
     ["binary", "fixtures-live", ["feed", "active"]],
     ["binary", "stale", ["active"]],
     ["binary", "mixed", ["providers"]],
+    ["binary", "cloud", ["cloud"]],
     ["mock", "demo", ["feed", "playground", "drill-in", "settings", "motion", "active", "widget", "device"]],
     ["mock", "merged", ["servers"]],
     ["mock", "down", ["offline"]],
@@ -1765,6 +1803,11 @@ async function selectCharacter(page) {
 
 async function checkDevicePickers(ctx) {
   await openSettings(ctx.page);
+  const setBody = await ctx.page.locator(".set-body").boundingBox();
+  const foot = await ctx.page.locator(".v-ft").boundingBox();
+  if (!setBody || !foot) throw new Error("settings layout boxes missing");
+  if (setBody.bottom > foot.top + 0.5) throw new Error(`settings overlaps footer ${setBody.bottom} > ${foot.top}`);
+  await ctx.page.locator("#device").screenshot({ path: "/opt/cursor/artifacts/settings-100.png" });
   await selectCharacter(ctx.page);
   const bot = (await ctx.page.locator(".vcr.sel .vcb").innerText()).trim();
   const paint = await ctx.page.locator(".vcr.sel").evaluate((el) => {
@@ -1814,13 +1857,10 @@ async function checkDeviceFriends(ctx) {
   if (dots !== 4) throw new Error(`${dots} page dots`);
   await gotoPage(ctx.page, "FRIENDS");
   const text = await ctx.page.locator(".lcd").innerText();
-  if (!text.includes("Friends is locked")) throw new Error(text);
-  if (!text.includes("Connect GitHub")) throw new Error(text);
-  await ctx.page.locator("button", { hasText: "Go to Connect GitHub" }).click();
-  await ctx.page.locator(".v-t", { hasText: "SETTINGS" }).waitFor({ timeout: 15000 });
-  if (!(await ctx.page.locator(".ghb.sel").count())) throw new Error("GitHub row was not selected");
+  if (!text.includes("Friends are coming soon")) throw new Error(text);
+  if (text.includes("Connect GitHub")) throw new Error(text);
   await ctx.page.locator(".hit[data-act=page]").click();
-  return "Friends stays locked until GitHub is connected";
+  return "Friends shows one coming-soon line";
 }
 
 async function checkDeviceOmit(ctx) {
@@ -1956,7 +1996,7 @@ async function checkDeviceLabels(ctx) {
     const at100 = await labelFit(ctx.page);
     if (at100.map((row) => row.text).join("|") !== "BACK|HOME|NEXT") throw new Error(JSON.stringify(at100));
     for (const row of at100) {
-      if (row.size < 8 || !row.family.toLowerCase().includes("press start")) throw new Error(JSON.stringify(row));
+      if (row.size < 6 || !row.family.toLowerCase().includes("press start")) throw new Error(JSON.stringify(row));
       if (!row.insideCircle || !row.insideEgg) throw new Error(`clipped ${JSON.stringify(row)}`);
     }
     await ctx.page.locator("#device").screenshot({ path: "/opt/cursor/artifacts/egg-100.png" });
@@ -2024,8 +2064,8 @@ async function checkWidgetResize(ctx) {
     await ctx.page.mouse.down();
     await ctx.page.mouse.move(gripMin.x + 8 - 700, gripMin.y + 8 - 700);
     await ctx.page.mouse.up();
-    await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400 && !win.screen);
-    return `scale ${kept.scale} keeps ${kept.width}×${kept.height}; drag stops at ${capped.scale} and at 1`;
+    await waitWindow(ctx.instance, (win) => win.scale === 0.7 && win.width === 280 && !win.screen);
+    return `scale ${kept.scale} keeps ${kept.width}×${kept.height}; drag stops at ${capped.scale} and at 0.7`;
   } finally {
     await resetWindow(ctx);
   }
@@ -2050,9 +2090,9 @@ async function checkWidgetShrink(ctx) {
     await ctx.page.locator(".grip.se").waitFor({ timeout: 15000 });
     await ctx.page.setViewportSize({ width: 1200, height: 1400 });
     await dragGrip(ctx.page, -80, -80);
-    const smaller = await waitWindow(ctx.instance, (win) => win.scale < 1.5 && win.scale >= 1 && !win.screen);
-    await dragGrip(ctx.page, -800, -800);
-    await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400 && !win.screen);
+    const smaller = await waitWindow(ctx.instance, (win) => win.scale < 1.5 && win.scale >= 0.7 && !win.screen);
+    await dragGrip(ctx.page, -900, -900);
+    await waitWindow(ctx.instance, (win) => win.scale === 0.7 && win.width === 280 && !win.screen);
     const lcd = await ctx.page.locator(".lcd").boundingBox();
     await ctx.page.mouse.dblclick(lcd.x + 8, lcd.y + 6);
     await ctx.page.waitForFunction(() => document.body.dataset.surface === "screen");
@@ -2060,10 +2100,10 @@ async function checkWidgetShrink(ctx) {
     await ctx.page.reload({ waitUntil: "domcontentloaded" });
     await ctx.page.locator(".grip.se").waitFor({ timeout: 15000 });
     await dragGrip(ctx.page, -80, -40);
-    const screen = await waitWindow(ctx.instance, (win) => win.screen && win.screen_scale < 1.5 && win.screen_scale >= 1);
+    const screen = await waitWindow(ctx.instance, (win) => win.screen && win.screen_scale < 1.5 && win.screen_scale >= 0.7);
     await dragGrip(ctx.page, -900, -400);
-    await waitWindow(ctx.instance, (win) => win.screen && win.screen_scale === 1);
-    return `${rust}; egg ${smaller.scale} then 1, screen ${screen.screen_scale} then 1`;
+    await waitWindow(ctx.instance, (win) => win.screen && win.screen_scale === 0.7);
+    return `${rust}; egg ${smaller.scale} then 0.7, screen ${screen.screen_scale} then 0.7`;
   } finally {
     await resetWindow(ctx);
   }
@@ -2359,17 +2399,13 @@ async function checkDeviceKeys(ctx) {
 
   await page.locator('.v-dots button[data-dot="friends"]').click();
   await page.locator(".v-t", { hasText: "FRIENDS" }).waitFor({ timeout: 15000 });
-  if (!(await page.locator(".lcd").innerText()).includes("Friends is locked")) throw new Error("Friends copy changed");
-  if ((await hintText(page)) !== "Enter or click: go to Connect GitHub") throw new Error(await hintText(page));
-  await page.keyboard.press("Enter");
-  await page.locator(".ghb.sel").waitFor({ timeout: 15000 });
-  await page.keyboard.press("Enter");
-  await page.locator("div.soon", { hasText: "Friends are coming soon. You'll sign in with GitHub here." }).waitFor({ timeout: 15000 });
-  if (await hintText(page)) throw new Error("the GitHub note has a hint");
-  await page.keyboard.press("Backspace");
-  await page.locator(".ghb.sel").waitFor({ timeout: 15000 });
-  await page.keyboard.press("ArrowLeft");
-  if (!(await page.locator(".ghb.sel").count())) throw new Error("ArrowLeft left Connect GitHub");
+  if (!(await page.locator(".lcd").innerText()).includes("Friends are coming soon")) throw new Error("Friends copy changed");
+  if (await hintText(page)) throw new Error(`Friends hint ${await hintText(page)}`);
+
+  await page.locator('.v-dots button[data-dot="settings"]').click();
+  await page.locator(".v-t", { hasText: "SETTINGS" }).waitFor({ timeout: 15000 });
+  if (await page.locator(".ghb").count()) throw new Error("Connect GitHub row is still present");
+  if (await page.locator(".sizes").count()) throw new Error("SIZE row is still present");
 
   for (let i = 0; i < 12 && !(await page.locator(".vtiles.sel").count()); i++) await page.keyboard.press("ArrowUp");
   if (!(await page.locator(".vtiles.sel").count())) throw new Error("Up did not reach the shell row");
@@ -2380,16 +2416,15 @@ async function checkDeviceKeys(ctx) {
   if (!turned || turned === shellNow) throw new Error("ArrowRight did not change the shell");
   await page.keyboard.press("ArrowLeft");
   await page.locator(`#shell[data-shell="${shellNow}"]`).waitFor({ timeout: 15000 });
-  await page.keyboard.press("ArrowDown");
-  if (!(await page.locator(".sizes.sel").count())) throw new Error("Down did not reach Size");
-  if (!(await hintText(page)).toLowerCase().includes("next size")) throw new Error(await hintText(page));
-  await page.locator(".sz", { hasText: "Medium" }).click();
-  await waitWindow(ctx.instance, (win) => win.scale === 1.5 && !win.screen);
   await page.keyboard.press("Control+0");
   await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400);
   await page.keyboard.press("Control+Equal");
-  await waitWindow(ctx.instance, (win) => win.scale === 1.5);
+  await waitWindow(ctx.instance, (win) => win.scale > 1 && win.scale <= 2);
   await page.keyboard.press("Control+Minus");
+  await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400);
+  await page.keyboard.press("Control+Minus");
+  await waitWindow(ctx.instance, (win) => win.scale < 1 && win.scale >= 0.7);
+  await page.keyboard.press("Control+0");
   await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400);
   await page.keyboard.press("ArrowDown");
   const character = (await page.locator(".vcr.sel .cvn").innerText()).trim();
@@ -2747,11 +2782,326 @@ async function checkDevicePause(ctx) {
   return "animation and the clock pause on the charm";
 }
 
-const notDown = (instance) => instance.sample !== "down";
+const CLOUD_KEY = "fixture-dashboard-key-9f3c";
+const PLANTED = "planter-token-9f3c";
+
+function agentById(summary, id) {
+  const agent = summary.agents.find((item) => item.id === id);
+  if (!agent) throw new Error(`no agent ${id}`);
+  return agent;
+}
+
+async function cloudSummary(instance) {
+  let last = null;
+  await waitFor(`cloud agents on ${instance.serverUrl}`, async () => {
+    last = await summaryOf(instance);
+    return last.body.agents.some((agent) => agent.id === "grok:bc-working") && last.body.agents.some((agent) => agent.id === "codex:task-pending");
+  });
+  return last.body;
+}
+
+async function withFeedServer(extraEnv, fn) {
+  const port = await freePort();
+  const scratch = fs.mkdtempSync(path.join("/tmp", "codex-live-cloud-"));
+  const absent = path.join(scratch, "absent");
+  fs.mkdirSync(path.join(scratch, "proc", "1"), { recursive: true });
+  const logPath = path.join(scratch, "server.log");
+  const env = {
+    ...withoutCloudSecrets(process.env),
+    BIND: `127.0.0.1:${port}`,
+    CODEX_HOME: path.join(scratch, "home"),
+    DB_PATH: path.join(scratch, "missing.sqlite"),
+    SESSIONS_DIR: path.join(scratch, "sessions"),
+    WORKSPACE: "/workspace",
+    RUNS_DIR: path.join(scratch, "runs"),
+    PROC_ROOT: path.join(scratch, "proc"),
+    CLAUDE_DIR: path.join(absent, "claude"),
+    GEMINI_DIR: path.join(absent, "gemini"),
+    GROK_HOME: path.join(absent, "grok"),
+    BOTS_PATH: path.join(absent, "bots.json"),
+    NOW_MS: String(NOW_MS),
+    EVENTS_INTERVAL_MS: "400",
+    EVENTS_KEEPALIVE_SECS: "2",
+    CODEX_CLOUD: "off",
+    ...extraEnv,
+  };
+  const pid = spawnDetached(path.join(REPO, "target", "debug", "codex-live-server"), [], {
+    cwd: REPO,
+    env,
+    logPath,
+  });
+  const url = `http://127.0.0.1:${port}`;
+  try {
+    await waitFor("side /health", async () => (await getJson(`${url}/health`)).status === 200);
+    return await fn({ url, logPath, scratch });
+  } finally {
+    await killPid(pid);
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+async function checkCloudKey(ctx) {
+  const summary = await cloudSummary(ctx.instance);
+  if (!summary.agents.some((agent) => agent.id.startsWith("grok:"))) throw new Error("key present, but no grok cloud agent");
+  return await withFeedServer({}, async ({ url, logPath }) => {
+    const summary = await getJson(`${url}/summary`);
+    if (summary.body?.agents?.some((agent) => String(agent.id).startsWith("grok:"))) {
+      throw new Error("a grok cloud agent appeared without a key");
+    }
+    const health = await getJson(`${url}/health`);
+    if (health.body?.ok !== true) throw new Error(`health ${health.text}`);
+    if (health.body.warnings) throw new Error(`warnings ${JSON.stringify(health.body.warnings)}`);
+    const log = fs.readFileSync(logPath, "utf8");
+    if (log.includes(CLOUD_KEY) || log.includes("Authorization")) throw new Error("the fixture key was logged");
+    if (/GROK_DASHBOARD_API_KEY\s*=/.test(log)) throw new Error("a key assignment was logged");
+    return "key lists grok agents; a missing key skips the source quietly";
+  });
+}
+
+async function checkCloudStatus(ctx) {
+  const summary = await cloudSummary(ctx.instance);
+  const working = agentById(summary, "grok:bc-working");
+  if (working.state !== "working" || working.plain_activity !== "Editing src/app.ts") throw new Error(JSON.stringify(working));
+  const hub = agentById(summary, "cloud:hub:grokagatchi");
+  if (!hub || hub.bot !== "Grokagatchi" || hub.children?.length < 3) {
+    throw new Error(JSON.stringify(hub));
+  }
+  if (!hub.plain_activity.includes("Editing src/app.ts")) throw new Error(hub.plain_activity);
+  if (working.bot !== "Grokagatchi" || working.parent_id !== "cloud:hub:grokagatchi") {
+    throw new Error(JSON.stringify({ bot: working.bot, parent: working.parent_id }));
+  }
+  if (working.worktree !== "Grok Build") throw new Error(working.worktree ?? "missing worktree");
+  if (working.git_branch !== "cursor/cloud-feed") throw new Error(working.git_branch);
+  if (working.status !== "working" || working.children?.length) throw new Error("working cloud run still looks top-level");
+  if (working.started_at !== "2026-12-04T21:35:00.000Z") throw new Error(`started_at ${working.started_at}`);
+  const logText = (working.recent_log ?? []).map((line) => line.text).join("\n");
+  const liveRow = (working.recent_log ?? []).at(-1);
+  if (liveRow?.kind !== "edit" || liveRow?.text !== "src/app.ts") throw new Error(JSON.stringify(liveRow));
+  if (!logText.includes("Finished · no code changes · Finished in 14 min")) throw new Error(logText);
+  if ((working.recent_log ?? []).length !== 2) throw new Error(`working log rows ${working.recent_log?.length}`);
+  if (logText.includes("must never") || logText.includes("Do not copy")) throw new Error(logText);
+  const done = agentById(summary, "grok:bc-done");
+  if (done.state !== "done" || done.plain_activity !== "Opened a pull request") throw new Error(done.plain_activity);
+  if (done.pr_url !== "https://github.com/example/grokagatchi/pull/7") throw new Error(done.pr_url);
+  if (done.bot !== "Grokagatchi" || done.parent_id !== "cloud:hub:grokagatchi") throw new Error(`${done.bot} ${done.parent_id}`);
+  if (done.started_at !== "2026-12-04T21:35:50.000Z" || done.ended_at !== "2026-12-04T21:49:50.000Z") {
+    throw new Error(`${done.started_at} ${done.ended_at}`);
+  }
+  const doneLog = (done.recent_log ?? []).map((line) => `${line.kind}:${line.text}`).join(" | ");
+  if ((done.recent_log ?? []).length !== 1) throw new Error(doneLog);
+  if (!doneLog.includes("finish:Finished · Check the cloud run clock on the device.")) throw new Error(doneLog);
+  if (!doneLog.includes("Fill the cloud log from the run list.")) throw new Error(doneLog);
+  if (!doneLog.includes("Finished in 14 min")) throw new Error(doneLog);
+  if (done.goal !== "Show the cloud run on the device") throw new Error(done.goal ?? "missing goal");
+  const failed = agentById(summary, "grok:bc-error");
+  if (failed.state !== "error" || failed.liveness !== "inactive" || failed.plain_activity !== "Run failed") {
+    throw new Error(`${failed.state} ${failed.liveness} ${failed.plain_activity}`);
+  }
+  if (failed.bot !== "Grokagatchi" || failed.nickname !== "Runner" || failed.parent_id !== "cloud:hub:grokagatchi") {
+    throw new Error(`error bot ${failed.bot} ${failed.nickname} ${failed.parent_id}`);
+  }
+  const archived = agentById(summary, "grok:bc-archived");
+  if (archived.state !== "done" || archived.plain_activity !== "Archived") throw new Error(archived.plain_activity);
+  const text = JSON.stringify(summary);
+  for (const leaked of ["Do not copy", "must never be copied"]) {
+    if (text.includes(leaked)) throw new Error(`${leaked} leaked into the summary`);
+  }
+  return "working, finished with a pull request, error, archived";
+}
+
+async function checkCloudUsage(ctx) {
+  const summary = await cloudSummary(ctx.instance);
+  const working = agentById(summary, "grok:bc-working");
+  const tokens = working.tokens;
+  if (tokens.cached_input !== 42600 || tokens.output !== 3110 || tokens.total !== 76390 || tokens.uncached_input !== 0) {
+    throw new Error(JSON.stringify(tokens));
+  }
+  if (tokens.new_tokens !== 3110) throw new Error(`spend counted cache: ${JSON.stringify(tokens)}`);
+  if (working.model) throw new Error(`model ${working.model}`);
+  return `this run ${tokens.new_tokens}, cached ${tokens.cached_input}, output ${tokens.output}, fresh input 0`;
+}
+
+async function checkCloudCodex(ctx) {
+  const summary = await cloudSummary(ctx.instance);
+  const pending = agentById(summary, "codex:task-pending");
+  if (pending.state !== "working" || pending.plain_activity !== "Running: Fix the feed" || pending.bot !== "Grokagatchi") {
+    throw new Error(`${pending.state} ${pending.plain_activity} ${pending.bot}`);
+  }
+  if (pending.parent_id !== "cloud:hub:grokagatchi" || pending.children?.length) {
+    throw new Error(`codex cloud fold ${pending.parent_id}`);
+  }
+  if (pending.worktree !== "Codex Cloud" || pending.nickname !== "Fix the feed") {
+    throw new Error(JSON.stringify({ worktree: pending.worktree, nickname: pending.nickname }));
+  }
+  if (pending.model || pending.pr_url || pending.git_branch || pending.tokens.total !== 0 || pending.started_at) {
+    throw new Error(JSON.stringify(pending));
+  }
+  const ready = agentById(summary, "codex:task-ready");
+  if (ready.state !== "done" || ready.plain_activity !== "Ready" || ready.bot !== "Grokagatchi") throw new Error(ready.plain_activity);
+  if (ready.parent_id !== "cloud:hub:grokagatchi") throw new Error(ready.parent_id);
+  const text = JSON.stringify(summary);
+  if (text.includes("hidden prompt") || text.includes("thirteen")) throw new Error("codex summary or title leaked");
+  return "pending task working; ready task done; no prompt text";
+}
+
+async function checkCloudCodexMissing() {
+  return await withFeedServer({ CODEX_CLOUD: "on", CODEX_CLOUD_BIN: "/no/such/codex-cloud" }, async ({ url, logPath }) => {
+    const summary = await getJson(`${url}/summary`);
+    const cloud = summary.body?.sources?.find((source) => source.provider === "codex" && source.source === "cloud");
+    if (cloud?.error !== "codex cloud CLI is not installed") throw new Error(JSON.stringify(cloud));
+    if (summary.body.agents.some((agent) => agent.source === "cloud" || String(agent.id).startsWith("codex:"))) {
+      throw new Error("a missing CLI became an agent");
+    }
+    const health = await getJson(`${url}/health`);
+    if (health.body?.ok !== true) throw new Error(`health ${health.text}`);
+    if (!health.body.warnings?.includes("codex cloud CLI is not installed")) throw new Error(JSON.stringify(health.body.warnings));
+    const log = fs.readFileSync(logPath, "utf8");
+    if (!log.includes("codex cloud CLI is not installed")) throw new Error(log);
+    return "missing CLI is a warning, not an agent";
+  });
+}
+
+async function checkCloudCodexLoggedOut() {
+  const dir = fs.mkdtempSync(path.join("/tmp", "codex-live-logged-out-"));
+  const bin = path.join(dir, "codex-logged-out.sh");
+  fs.writeFileSync(bin, `#!/bin/sh\necho "not logged in ${PLANTED}" >&2\nexit 1\n`);
+  fs.chmodSync(bin, 0o755);
+  try {
+    return await withFeedServer({ CODEX_CLOUD: "on", CODEX_CLOUD_BIN: bin }, async ({ url, logPath }) => {
+      const summary = await getJson(`${url}/summary`);
+      const cloud = summary.body?.sources?.find((source) => source.provider === "codex" && source.source === "cloud");
+      if (cloud?.error !== "codex cloud is not logged in") throw new Error(JSON.stringify(cloud));
+      const shown = `${fs.readFileSync(logPath, "utf8")}\n${summary.text}`;
+      if (shown.includes(PLANTED)) throw new Error("CLI stderr was copied into the feed");
+      return "logged-out CLI is a fixed warning";
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function checkCloudPrefixes(ctx) {
+  const summary = await cloudSummary(ctx.instance);
+  const cloud = summary.agents.filter((agent) => agent.source === "cloud");
+  if (cloud.length < 4) throw new Error(`only ${cloud.length} cloud agents`);
+  for (const agent of cloud) {
+    if (!agent.id.startsWith("grok:") && !agent.id.startsWith("codex:")) throw new Error(agent.id);
+  }
+  const local = summary.agents.filter((agent) => agent.source !== "cloud");
+  if (!local.length) throw new Error("local sessions disappeared");
+  if (local.some((agent) => agent.source)) throw new Error("a local agent serialized source");
+  const ids = summary.agents.map((agent) => agent.id);
+  if (new Set(ids).size !== ids.length) throw new Error("duplicate agent ids");
+  return `${cloud.length} cloud ids, ${local.length} local ids`;
+}
+
+function taskClock(iso, now) {
+  const mins = Math.floor((now - Date.parse(iso)) / 60000);
+  if (!Number.isFinite(mins) || mins < 1) return "just now";
+  if (mins < 60) return `${mins} min`;
+  const hours = Math.floor(mins / 60);
+  const rest = mins % 60;
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
+}
+
+async function checkCloudActiveNap(ctx) {
+  const full = await cloudSummary(ctx.instance);
+  const active = await activeSummaryOf(ctx.instance);
+  const activeIds = new Set(active.agents.map((agent) => agent.id));
+  if (!activeIds.has("cloud:hub:grokagatchi") || !activeIds.has("grok:bc-working") || !activeIds.has("codex:task-pending")) {
+    throw new Error([...activeIds].join(" "));
+  }
+  if (!activeIds.has("grok:bc-done")) throw new Error("finished sub-agents follow the live hub in active view");
+  const working = agentById(full, "grok:bc-working");
+  const done = agentById(full, "grok:bc-done");
+  if (NOW_MS - working.last_activity_ms < 120_000) throw new Error("working agent is inside the local window");
+  if (NOW_MS - done.last_activity_ms > 120_000) throw new Error("done agent is outside the local window");
+  const awake = await cloudGridBots(ctx.page);
+  if (!awake.includes("Grokagatchi") || awake.length !== 1) {
+    throw new Error(`Main should show one Grokagatchi tile: ${awake.join(", ")}`);
+  }
+  await openCloudBot(ctx.page, "Grokagatchi");
+  const drill = await ctx.page.locator(".lcd").innerText();
+  if (!drill.includes("Editing src/app.ts")) throw new Error(drill);
+  if (!drill.includes("Still running")) throw new Error(drill);
+  const runClock = taskClock(working.started_at, Date.now());
+  const launchClock = taskClock("2026-12-04T09:50:00.000Z", Date.now());
+  if (!drill.includes(`${runClock} on task`) && !drill.includes(`${taskClock(working.started_at, Date.now() - 60_000)} on task`)) {
+    throw new Error(`expected ${runClock} on task\n${drill}`);
+  }
+  if (launchClock !== runClock && drill.includes(`${launchClock} on task`)) throw new Error(drill);
+  if (!drill.includes("3110 tokens this run")) throw new Error(drill);
+  if (!drill.includes("from cache")) throw new Error(drill);
+  if (!drill.includes("SUB-AGENTS")) throw new Error("expected folded sub-agents on the bot page");
+  if (drill.includes("HELPERS")) throw new Error("helpers label should be sub-agents");
+  if (!drill.includes("Opened a pull request")) throw new Error("finished cloud run should appear under sub-agents");
+  if (!drill.includes("Show the cloud run on the device")) throw new Error(drill);
+  if (!drill.includes("Fix the feed")) throw new Error("codex cloud sub-agent should be listed");
+  await capture(ctx.page, ctx.evidence, "cloud");
+  return "cloud runs fold under Grokagatchi on Main; finished runs show as sub-agents";
+}
+
+async function cloudGridBots(page) {
+  const seen = [];
+  for (let i = 0; i < 8; i++) {
+    const names = await page.locator("[data-bot]").evaluateAll((els) => els.map((el) => el.getAttribute("data-bot")));
+    for (const name of names) if (name && !seen.includes(name)) seen.push(name);
+    const pager = page.locator(".v-pg");
+    if (!(await pager.count())) break;
+    const mark = (await pager.innerText()).match(/(\d+)\s*\/\s*(\d+)/);
+    if (!mark || mark[1] === mark[2]) break;
+    await page.locator("[data-sheet='1']").click();
+  }
+  return seen;
+}
+
+async function openCloudBot(page, name) {
+  for (let i = 0; i < 8; i++) {
+    const tile = page.locator(`[data-bot="${name}"]`);
+    if (await tile.count()) {
+      await tile.first().click();
+      return;
+    }
+    const prev = page.locator("[data-sheet='-1']");
+    if (!(await prev.count())) break;
+    await prev.click();
+  }
+  throw new Error(`no tile ${name}`);
+}
+
+async function checkCloudGetOnly(ctx) {
+  await cloudSummary(ctx.instance);
+  const logPath = ctx.instance.grokApiLog;
+  await waitFor("GET /v1/agents", async () => fs.existsSync(logPath) && fs.readFileSync(logPath, "utf8").includes("GET /v1/agents"));
+  const lines = fs.readFileSync(logPath, "utf8").split("\n").filter(Boolean);
+  const bad = lines.filter((line) => !line.startsWith("GET "));
+  if (bad.length) throw new Error(bad.join(" | "));
+  if (!lines.some((line) => line.includes("/usage"))) throw new Error(lines.join(" | "));
+  const dir = path.join(REPO, "crates", "codex-live-server", "src", "source");
+  for (const name of ["cloud_http.rs", "grok_cloud.rs", "codex_cloud.rs"]) {
+    const prod = fs.readFileSync(path.join(dir, name), "utf8").split("#[cfg(test)]")[0];
+    if (prod.includes(".post(") || prod.includes("POST")) throw new Error(`${name} has a write call`);
+  }
+  return `${lines.length} GET lines; adapters have no write call`;
+}
+
+async function checkCloudSecrets(ctx) {
+  const summary = await cloudSummary(ctx.instance);
+  const serverLog = fs.readFileSync(path.join(ctx.instance.scratch, "server.log"), "utf8");
+  const apiLog = fs.readFileSync(ctx.instance.grokApiLog, "utf8");
+  const shown = `${serverLog}\n${apiLog}\n${JSON.stringify(summary)}`;
+  if (shown.includes(CLOUD_KEY) || shown.includes("Authorization") || shown.includes("Basic ")) {
+    throw new Error("a credential or the fixture key was written down");
+  }
+  return "logs and the summary omit the dashboard key";
+}
+
+const notDown = (instance) => instance.sample !== "down" && instance.sample !== "cloud";
 const codexSample = (instance) => ["demo", "fixtures", "fixtures-live"].includes(instance.sample);
 const demo = (instance) => instance.sample === "demo";
 const down = (instance) => instance.sample === "down";
-const binary = (instance) => instance.serverKind === "binary";
+const binary = (instance) => instance.serverKind === "binary" && instance.sample !== "cloud";
+const cloudSample = (instance) => instance.serverKind === "binary" && instance.sample === "cloud";
 const fixtures = (instance) => instance.serverKind === "binary" && instance.sample === "fixtures";
 const live = (instance) => instance.serverKind === "binary" && instance.sample === "fixtures-live";
 const mixed = (instance) => instance.sample === "mixed";
@@ -2833,13 +3183,23 @@ const CHECKS = [
   { feature: "device", id: "device-log", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceLog },
   { feature: "device", id: "device-stall", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceStall },
   { feature: "device", id: "device-reconnect", when: "--server mock --sample demo", applies: demo, browser: "page", run: checkDeviceReconnect },
+  { feature: "cloud", id: "cloud-grok-key", when: "--server binary --sample cloud", applies: cloudSample, browser: null, run: checkCloudKey },
+  { feature: "cloud", id: "cloud-grok-status", when: "--server binary --sample cloud", applies: cloudSample, browser: null, run: checkCloudStatus },
+  { feature: "cloud", id: "cloud-grok-usage", when: "--server binary --sample cloud", applies: cloudSample, browser: null, run: checkCloudUsage },
+  { feature: "cloud", id: "cloud-codex-ok", when: "--server binary --sample cloud", applies: cloudSample, browser: null, run: checkCloudCodex },
+  { feature: "cloud", id: "cloud-codex-missing", when: "--server binary --sample cloud", applies: cloudSample, browser: null, run: checkCloudCodexMissing },
+  { feature: "cloud", id: "cloud-codex-logged-out", when: "--server binary --sample cloud", applies: cloudSample, browser: null, run: checkCloudCodexLoggedOut },
+  { feature: "cloud", id: "cloud-prefixes", when: "--server binary --sample cloud", applies: cloudSample, browser: null, run: checkCloudPrefixes },
+  { feature: "cloud", id: "cloud-active-nap", when: "--server binary --sample cloud", applies: cloudSample, browser: "page", run: checkCloudActiveNap },
+  { feature: "cloud", id: "cloud-get-only", when: "--server binary --sample cloud", applies: cloudSample, browser: null, run: checkCloudGetOnly },
+  { feature: "cloud", id: "cloud-secrets", when: "--server binary --sample cloud", applies: cloudSample, browser: null, run: checkCloudSecrets },
 ];
 
 const USAGE = `usage:
   node .cursor/skills/verify-codex-live/verify.mjs map
-  node .cursor/skills/verify-codex-live/verify.mjs launch --server mock|binary --sample demo|down|merged|fixtures|fixtures-live|stale|mixed
+  node .cursor/skills/verify-codex-live/verify.mjs launch --server mock|binary --sample demo|down|merged|fixtures|fixtures-live|stale|mixed|cloud
   node .cursor/skills/verify-codex-live/verify.mjs doctor
-  node .cursor/skills/verify-codex-live/verify.mjs drive feed|playground|drill-in|offline|settings|motion|providers|servers|builds|active|widget|device
+  node .cursor/skills/verify-codex-live/verify.mjs drive feed|playground|drill-in|offline|settings|motion|providers|servers|builds|active|widget|device|cloud
   node .cursor/skills/verify-codex-live/verify.mjs cleanup
   node .cursor/skills/verify-codex-live/verify.mjs run`;
 

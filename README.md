@@ -25,7 +25,21 @@ That listens on `127.0.0.1:8787` and reads, when the directories exist:
 | Gemini CLI | `$GEMINI_DIR` (default `~/.gemini`, chats in `tmp/`) | Token counts. `input` includes cached tokens; cached is split out |
 | Grok Build | `$GROK_HOME` (default `~/.grok`, sessions in `sessions/`) | Token counts from `usage.json`. `costUsdTicks` is ignored. The TUI `/usage` limit is not a file |
 
-Leave the server on loopback. Reach it from your desktop by one of these. All three are free. Do not use Tailscale Funnel, and do not put the port on the public internet.
+## Cloud agents
+
+The same feed also lists cloud agents. Each one has `source` `cloud` and an id prefixed `grok:` or `codex:`, so it cannot collide with a local session. The server only reads. It never starts, steers, follows up, cancels, or applies a cloud agent.
+
+**Grok Build cloud.** Set `GROK_DASHBOARD_API_KEY` to a user API key from [Grok Dashboard → API Keys](https://cursor.com/dashboard?tab=integrations). That key talks to `https://api.cursor.com`. It is not an xAI model key. A missing key skips this source quietly. It does not crash the feed and it does not write a log line. An optional one-line file is `GROK_DASHBOARD_API_KEY_FILE`. The environment variable wins when both are set. The key is not a command-line flag, and `--help` does not print it. An `http://` API base is refused, so the key is not sent in the clear. The list is polled every 15 seconds. Usage is read on a slower timer, not on every poll. `429` backs off using `Retry-After`. Do not commit a key, and do not put one in a shell history you share.
+
+**Codex cloud.** The server runs `codex cloud list --json` about every 20 seconds. Log in with the Codex CLI on the box (`codex login`). If the CLI is missing or not logged in, the feed stays up and `/health` adds a short warning. No agent is invented for that failure. Set `CODEX_CLOUD` to `off` to skip the probe. This does not call the OpenAI Agents API.
+
+A working cloud run is its own tile on Main. The label is `Grok Build · <agent name>` when the name is short, otherwise the repository name, otherwise `Grok Build`. Codex cloud uses `Codex Cloud · <title>` the same way. A failed run stays on Main. A finished run sleeps. Time on task is the current run: `started_at` is that run's start, and a finished run shows its own duration. The per-agent log is one row per run. The row is the commit subjects that run pushed, or `No changes pushed`, then how it ended (`Finished in 14 min`, `Failed`, `Still running`). While a run is working, the header names the current step (`Editing src/app.ts`) when the stream reports one. The bot page title is the pull request title. The run result, the prompt, and command arguments are never copied. Those rows are fetched for active agents and agents updated in the last 24 hours, and cached until the agent changes. Cloud agents are not helpers. The 120 second local activity window does not decide that. Liveness comes from the cloud run or task. This run's token count is uncached input plus output. Cached tokens stay a separate count and are not spend.
+
+The installed desktop app already draws this snapshot. A new disk image is not required for this server change.
+
+Leave the server on loopback. It answers a loopback `Host` (any port), a `*.ts.net` host, or a name listed in `ALLOWED_HOSTS`. Any other `Host`, including `attacker.example`, is a 403. Set `ALLOWED_LOGINS` to limit the `Tailscale-User-Login` header; leave it empty to allow every login that already passed the host check. `/events` shares one snapshot and stops accepting streams after 16 are open.
+
+Reach it from your desktop by one of these. All three are free. Do not use Tailscale Funnel, and do not put the port on the public internet.
 
 **Tailscale Serve** (private to your tailnet):
 
@@ -59,7 +73,7 @@ The window remembers its logical position and whether it was the shell or the ch
 
 It does not talk to the agents. It subscribes to one or more codex-live servers and merges them. Each row shows the provider. When two servers are connected, the footer shows the host each feed came from (a Grok Bot box plus a laptop, for example).
 
-The widget asks for the full 24-hour window (`/events?delta=true`) so the nap zone can list sleepers. The main LCD stays awake-only. `GET /summary?active=true` still returns the active set: a process that is alive, a session updated within 120 seconds (`ACTIVE_SECS`), or a sub-agent of an active parent. The weekly limit stays in the header either way. When nothing is awake the LCD says "No bots working right now".
+The widget asks for the full 24-hour window (`/events?delta=true`) so the nap zone can list sleepers. The main LCD stays awake-only. `GET /summary?active=true` still returns the active set: a process that is alive, a session updated within 120 seconds (`ACTIVE_SECS`), or a sub-agent of an active parent. A cloud agent is in that set while its run is working, even when the last timestamp is older than 120 seconds. The weekly limit stays in the header either way. When nothing is awake the LCD says "No bots working right now".
 
 Tag releases (`.github/workflows/release.yml`) publish unsigned builds:
 
@@ -121,4 +135,4 @@ node app/scripts/mock-server.mjs --demo
 
 `GET /health`, `GET /summary`, and `GET /events` are the whole API. `?delta=true` sends a full summary, then small deltas. Schema version is 4 (`crates/codex-live-types/schema.json`). Each agent carries `plain_activity`, `steps`, `attention`, and `status`, including sub-agents. `tokens.new_tokens` is this run's uncached input plus output; cached input is not included. Those lines are filled by a rule table in the server, never by a model call. An empty field is omitted on the LCD.
 
-Provider fixtures live in `fixtures/claude`, `fixtures/gemini`, and `fixtures/grok`. They are redacted. `scripts/secret_scan.py` rejects prompts and secrets in the tree.
+Provider fixtures live in `fixtures/claude`, `fixtures/gemini`, and `fixtures/grok`. Cloud fixtures live in `fixtures/cloud`. They are redacted. `scripts/secret_scan.py` rejects prompts and secrets in the tree.

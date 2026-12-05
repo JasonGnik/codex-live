@@ -21,9 +21,10 @@ node .cursor/skills/verify-codex-live/verify.mjs launch --server binary --sample
 node .cursor/skills/verify-codex-live/verify.mjs launch --server binary --sample fixtures-live
 node .cursor/skills/verify-codex-live/verify.mjs launch --server binary --sample stale
 node .cursor/skills/verify-codex-live/verify.mjs launch --server binary --sample mixed
+node .cursor/skills/verify-codex-live/verify.mjs launch --server binary --sample cloud
 ```
 
-`mock` runs `app/scripts/mock-server.mjs`. `demo` is the six-bot cast. `down` returns HTTP 503 on every route. `merged` starts that cast plus a second mock (`--laptop`) and points the bridge at both. `binary` runs `target/debug/codex-live-server` after `cargo build -p codex-live-server`. `fixtures` uses an empty proc directory. `fixtures-live` uses a fake `/proc` with one `codex exec`, which is how `samples/summary.fixtures-live.json` was produced. `stale` uses that empty proc and moves `NOW_MS` forward one hour, so every fixture session is outside the active window and still inside 24 hours. `mixed` points the same binary at the Codex fixtures plus `fixtures/claude`, `fixtures/gemini`, and `fixtures/grok`.
+`mock` runs `app/scripts/mock-server.mjs`. `demo` is the six-bot cast. `down` returns HTTP 503 on every route. `merged` starts that cast plus a second mock (`--laptop`) and points the bridge at both. `binary` runs `target/debug/codex-live-server` after `cargo build -p codex-live-server`. `fixtures` uses an empty proc directory. `fixtures-live` uses a fake `/proc` with one `codex exec`, which is how `samples/summary.fixtures-live.json` was produced. `stale` uses that empty proc and moves `NOW_MS` forward one hour, so every fixture session is outside the active window and still inside 24 hours. `mixed` points the same binary at the Codex fixtures plus `fixtures/claude`, `fixtures/gemini`, and `fixtures/grok`. `cloud` points the same binary at a local stand-in for the Grok Build Cloud Agents API and a fake `codex cloud list`.
 
 Launch picks three free loopback ports and prints them. It also starts the feed bridge and Vite. The webview is the real `app/src` modules. Vite aliases `@tauri-apps/api/core` and `@tauri-apps/api/event` to `.cursor/skills/verify-codex-live/ipc-shim.mjs`, which talks only to the bridge. The bridge subscribes to `<server>/events?delta=true` for the full window. The popup keeps Main awake-only. It folds `delta` events and publishes `FeedSnapshot`s. Ready means `/health` is ok (or 503 for `--sample down`), the bridge status is `live` or `offline` to match, and the popup URL returns 200.
 
@@ -37,6 +38,7 @@ Binary launch copies `fixtures/sessions` and `fixtures/state_fixture.sqlite` int
 - `EVENTS_KEEPALIVE_SECS=2`
 - `DB_PATH`, `SESSIONS_DIR`, `PROC_ROOT`, `RUNS_DIR`, and `CODEX_HOME` inside the scratch directory
 - `CLAUDE_DIR`, `GEMINI_DIR`, `GROK_HOME`, and `BOTS_PATH` pointed at paths that do not exist, except for `--sample mixed`, which points them at the copied provider fixtures and a bots file
+- `CODEX_CLOUD=off`, and `GROK_DASHBOARD_API_KEY` removed, except for `--sample cloud`, which sets a fixture key, `GROK_DASHBOARD_API_BASE` to the local stand-in, and `CODEX_CLOUD_BIN` to `codex-cloud-fake.sh`
 - `PROC_ROOT` contains an empty pid `1` so `/health` reports the process scan as readable. `fixtures-live` also writes the fake `codex exec` at pid 4242. Pid 1 is not a Codex process and does not appear in the summary.
 
 The instance file is `.cursor/skills/verify-codex-live/run/instance.json`. A second launch fails while those pids are alive.
@@ -66,6 +68,7 @@ node .cursor/skills/verify-codex-live/verify.mjs drive builds
 node .cursor/skills/verify-codex-live/verify.mjs drive active
 node .cursor/skills/verify-codex-live/verify.mjs drive widget
 node .cursor/skills/verify-codex-live/verify.mjs drive device
+node .cursor/skills/verify-codex-live/verify.mjs drive cloud
 ```
 
 Each feature file says which launch makes every one of its ids PASS. The script prints `PASS`, `SKIP`, or `FAIL` and the observed text. Exit 0 means every applicable check passed. Exit 1 means a check failed. Exit 2 means the current instance matches none of that feature's checks.
@@ -78,7 +81,7 @@ HTTP checks call the server directly. They do not trust the bridge's copy of the
 
 Launch writes `artifacts/verify-codex-live/<run-id>/<sample>/`. A drive adds `<feature>.log`, screenshots, and text snapshots. `run` also writes `transcript.log` and `coverage.json` in the run directory. `delta.json` is the SSE body from the live-sample delta.
 
-Screenshots that this map asks for: `playground.png`, `drill.png`, `offline.png`, `offline-recovered.png`, `settings-error.png`, `settings.png`, `motion.png`, `delta-working.png`, `mixed.png`, `merged.png`, `active.png`, `empty.png`, `recent.png`, `widget.png`, `charm.png`.
+Screenshots that this map asks for: `playground.png`, `drill.png`, `offline.png`, `offline-recovered.png`, `settings-error.png`, `settings.png`, `motion.png`, `delta-working.png`, `mixed.png`, `merged.png`, `active.png`, `empty.png`, `recent.png`, `widget.png`, `charm.png`, `cloud.png`.
 
 ## Cleanup
 

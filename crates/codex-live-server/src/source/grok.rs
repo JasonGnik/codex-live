@@ -111,6 +111,7 @@ impl SessionSource for GrokSource {
                 .collect(),
             status: SourceStatus {
                 provider: Provider::Grok,
+                source: codex_live_types::SessionOrigin::Cli,
                 ok: true,
                 process_scan: proc_ok,
                 error: None,
@@ -125,6 +126,7 @@ impl SessionSource for GrokSource {
             store_readable: dir.is_dir(),
             sessions_dir: dir.is_dir(),
             process_scan: self.proc_root.as_deref().is_some_and(procfs::proc_readable),
+            warning: None,
         }
     }
 }
@@ -255,10 +257,11 @@ fn parse_updates(
                     .or_else(|| update.get("name"))
                     .and_then(Value::as_str)
                     .unwrap_or("tool");
-                observation.note_tool(Provider::Grok, name, &safe_tool_input(update));
+                let input = safe_tool_input(update);
+                observation.note_tool(Provider::Grok, name, &input);
                 let status = update.get("status").and_then(Value::as_str).unwrap_or("");
                 let running = matches!(status, "in_progress" | "pending");
-                let text = clean(name);
+                let text = clean(&crate::runline::tool_line(name, &input));
                 if running {
                     last_event = LastEvent::ToolRunning;
                     last_text = Some(text.clone());

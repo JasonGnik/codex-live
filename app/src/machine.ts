@@ -11,9 +11,9 @@ export const PAGE_ORDER = ["main", "sleeping", "friends", "settings"] as const;
 
 export type Page = (typeof PAGE_ORDER)[number];
 
-/** Uniform scales the Settings row and the keyboard shortcuts step through. */
-export const SIZE_STEPS = [1, 1.5, 2] as const;
-export const SIZE_LABELS = ["Small", "Medium", "Large"] as const;
+export const SCALE_MIN = 0.7;
+export const SCALE_MAX = 2;
+export const SCALE_STEP = 0.05;
 
 export type Notice = "github";
 
@@ -57,9 +57,9 @@ export interface ControlRow {
 
 /** Buttons, keys, and the words on the caps. Hints are derived from the same controls. */
 export const CONTROLS: readonly ControlRow[] = [
-  { id: "back", keys: ["Escape", "Backspace"], button: "back", label: "◂ BACK" },
+  { id: "back", keys: ["Escape", "Backspace"], button: "back", label: "BACK" },
   { id: "home", keys: [], button: "home", label: "HOME" },
-  { id: "page", keys: [], button: "page", label: "NEXT ▸" },
+  { id: "page", keys: [], button: "page", label: "NEXT" },
   { id: "open", keys: ["Enter", " "] },
   { id: "left", keys: ["ArrowLeft"] },
   { id: "right", keys: ["ArrowRight"] },
@@ -76,7 +76,6 @@ export interface ActionContext {
   nameOf: (id: string) => string;
   /** What Enter does to the selected settings row, before the footer prefixes it. */
   settingsVerb: string;
-  githubIndex: number;
   paged: boolean;
   rows: string[];
   rowName: (id: string) => string;
@@ -89,7 +88,7 @@ export interface Step {
   /** Settings values only. +1 is Enter or ArrowRight, -1 is ArrowLeft. */
   edit: 1 | -1 | null;
   advanced: boolean;
-  /** Settings size row and the size keys. 0 is 100%. */
+  /** Cmd+/- / Cmd+0 resize. 0 is 100%. */
   size: 1 | -1 | 0 | null;
 }
 
@@ -138,34 +137,11 @@ export function goBack(device: Device): Device {
   return device;
 }
 
-export function nearestSize(scale: number): number {
-  let best = 0;
-  let gap = Number.POSITIVE_INFINITY;
-  SIZE_STEPS.forEach((step, index) => {
-    const delta = Math.abs(step - scale);
-    if (delta < gap) {
-      gap = delta;
-      best = index;
-    }
-  });
-  return best;
-}
-
-/** Next, previous, or 100%. A scale that is not a preset steps to the nearest one in that direction. */
+/** Cmd+/- step, or 100% on Cmd+0. */
 export function stepScale(scale: number, dir: 1 | -1 | 0): number {
   if (dir === 0) return 1;
-  const at = nearestSize(scale);
-  const exact = Math.abs(SIZE_STEPS[at] - scale) < 0.02;
-  if (dir > 0) {
-    if (!exact && SIZE_STEPS[at] > scale) return SIZE_STEPS[at];
-    return SIZE_STEPS[Math.min(SIZE_STEPS.length - 1, at + 1)];
-  }
-  if (!exact && SIZE_STEPS[at] < scale) return SIZE_STEPS[at];
-  return SIZE_STEPS[Math.max(0, at - 1)];
-}
-
-export function sizeLabel(scale: number): string {
-  return SIZE_LABELS[nearestSize(scale)];
+  const next = scale + dir * SCALE_STEP;
+  return Math.min(SCALE_MAX, Math.max(SCALE_MIN, Math.round(next * 100) / 100));
 }
 
 /** The one footer line. Empty when Enter would do nothing. */
@@ -181,7 +157,7 @@ function openVerb(device: Device, ctx: ActionContext): string {
     const id = rows[Math.min(device.row, Math.max(rows.length - 1, 0))] ?? device.drill;
     return `open ${ctx.rowName(id) || "bot"} log`;
   }
-  if (device.page === "friends") return "go to Connect GitHub";
+  if (device.page === "friends") return "";
   if (device.page === "settings") {
     const verb = ctx.settingsVerb.trim();
     return verb ? verb.charAt(0).toLowerCase() + verb.slice(1) : "";
@@ -254,7 +230,7 @@ function openSelection(device: Device, ctx: ActionContext): Step {
     if (!id) return noop(device);
     return done({ ...device, log: id, logPage: 0 });
   }
-  if (device.page === "friends") return done(freshDevice("settings", Math.max(0, ctx.githubIndex)));
+  if (device.page === "friends") return noop(device);
   if (device.page === "settings") return changeSettings(device, ctx, 1);
   const id = ctx.ids[device.index];
   if (!id) return noop(device);
@@ -271,9 +247,7 @@ function openSelection(device: Device, ctx: ActionContext): Step {
 
 function changeSettings(device: Device, ctx: ActionContext, dir: 1 | -1): Step {
   const id = ctx.ids[device.index] ?? "";
-  if (id === "__github__") return dir > 0 ? done({ ...device, notice: "github" }) : noop(device);
   if (id === "__advanced__") return dir > 0 ? done(device, { advanced: true }) : noop(device);
-  if (id === "__size__") return done(device, { size: dir });
   if (!id) return noop(device);
   return done(device, { edit: dir });
 }

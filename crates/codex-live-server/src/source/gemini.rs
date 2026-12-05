@@ -94,6 +94,7 @@ impl SessionSource for GeminiSource {
                 .collect(),
             status: SourceStatus {
                 provider: Provider::Gemini,
+                source: codex_live_types::SessionOrigin::Cli,
                 ok: true,
                 process_scan: proc_ok,
                 error: None,
@@ -108,6 +109,7 @@ impl SessionSource for GeminiSource {
             store_readable: dir.is_dir(),
             sessions_dir: dir.is_dir(),
             process_scan: self.proc_root.as_deref().is_some_and(procfs::proc_readable),
+            warning: None,
         }
     }
 }
@@ -257,7 +259,7 @@ fn build(path: &Path, meta: &Value, messages: &[Value]) -> Option<(Observed, Str
                 } else {
                     LastEvent::ToolFinished
                 };
-                let text = clean(name);
+                let text = clean(&crate::runline::tool_line(name, &args));
                 if running {
                     last_text = Some(text.clone());
                 }

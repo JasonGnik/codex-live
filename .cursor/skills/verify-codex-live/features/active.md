@@ -32,3 +32,4 @@ Preconditions:
 - `GET /summary` without `active=true` is the full window, and that is what the popup subscribes to. Main still hides bots that are not awake. Comparing Main to the unfiltered summary will show sleepers the screen is supposed to hide.
 - A done sub-agent of a live parent stays on the default screen. A done lead whose process is gone and whose session is older than 120 seconds does not.
 - `stale` moves `NOW_MS` forward by one hour. Do not compare that server to `samples/summary.fixtures.json`.
+- A cloud agent is active while its run is working. The 120 second local window does not apply to it. A finished cloud agent can be newer than 120 seconds and still stay off Main.

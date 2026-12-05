@@ -38,6 +38,7 @@ fn provider_ord(provider: Provider) -> u8 {
         Provider::Claude => 1,
         Provider::Gemini => 2,
         Provider::Grok => 3,
+        Provider::Unknown => 4,
     }
 }
 
@@ -87,6 +88,7 @@ pub fn merge_summaries(parts: &[(String, Summary)], multi: bool) -> Option<Summa
             AgentState::Idle => slot.idle += 1,
             AgentState::Done => slot.done += 1,
             AgentState::Error => slot.error += 1,
+            AgentState::Unknown => slot.idle += 1,
         }
         let live = agent.liveness == Liveness::Live;
         counts.live += u32::from(live);

@@ -9,7 +9,9 @@ use crate::redact::clean;
 use crate::rollout::{self, RolloutSummary};
 use crate::state::{current_activity, derive_state, LastEvent, StateInput};
 use crate::time::iso_from_ms;
-use codex_live_types::{Agent, Liveness, ProcessInfo, Provider, SourceStatus, TokenSource, Tokens};
+use codex_live_types::{
+    Agent, Liveness, ProcessInfo, Provider, SessionOrigin, SourceStatus, TokenSource, Tokens,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -78,6 +80,7 @@ impl SessionSource for CodexSource {
                 processes: process_infos(&procs),
                 status: SourceStatus {
                     provider: Provider::Codex,
+                    source: codex_live_types::SessionOrigin::Cli,
                     ok: true,
                     process_scan: procs.available,
                     error: None,
@@ -91,6 +94,7 @@ impl SessionSource for CodexSource {
                 processes: process_infos(&procs),
                 status: SourceStatus {
                     provider: Provider::Codex,
+                    source: codex_live_types::SessionOrigin::Cli,
                     ok: false,
                     process_scan: procs.available,
                     error: Some(clean(&e.to_string())),
@@ -109,6 +113,7 @@ impl SessionSource for CodexSource {
                 .proc_root
                 .as_deref()
                 .is_some_and(crate::procfs::proc_readable),
+            warning: None,
         }
     }
 }
@@ -266,6 +271,7 @@ pub fn assemble(
         processes: process_infos(procs),
         status: SourceStatus {
             provider: Provider::Codex,
+            source: codex_live_types::SessionOrigin::Cli,
             ok: true,
             process_scan: procs.available,
             error: None,
@@ -366,6 +372,7 @@ fn to_agent(
         id: row.id.clone(),
         parent_id: c.parent_id.clone(),
         provider: Provider::Codex,
+        source: SessionOrigin::Cli,
         color: names.color,
         server: None,
         bot: names.bot,
@@ -398,6 +405,8 @@ fn to_agent(
             .clone()
             .or_else(|| c.rollout.as_ref().and_then(|r| r.effort.clone())),
         git_branch: row.git_branch.clone(),
+        pr_url: None,
+        goal: None,
         agent_path: row
             .agent_path
             .clone()

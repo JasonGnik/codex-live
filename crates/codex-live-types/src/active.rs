@@ -1,22 +1,23 @@
 //! One definition of "working right now".
 //!
-//! An agent is active when a process check found it (`pid` is set) or its
-//! session was written within `window_ms`. Every sub-agent of an active parent
-//! is active too, including grandchildren. Callers that want the last day pass
-//! the full summary instead of filtering.
+//! A local agent is active when a process check found it (`pid` is set) or its
+//! session was written within `window_ms`. A cloud agent is active while its
+//! run or task is `working` or `thinking`. The 120s window does not apply to
+//! cloud: a running cloud agent stays active after that, and a finished one
+//! does not become active just because it updated. Every sub-agent of an active
+//! parent is active too, including grandchildren. Callers that want the last day
+//! pass the full summary instead of filtering.
 
 use std::collections::HashSet;
 
-use crate::Agent;
+use crate::{Agent, AgentState, SessionOrigin};
 
 /// Ids that should appear in an active-only view.
 pub fn active_ids(agents: &[Agent], now_ms: i64, window_ms: i64) -> HashSet<String> {
     let window_ms = window_ms.max(0);
     let mut ids: HashSet<String> = agents
         .iter()
-        .filter(|agent| {
-            agent.pid.is_some() || now_ms.saturating_sub(agent.last_activity_ms) <= window_ms
-        })
+        .filter(|agent| locally_or_cloud_active(agent, now_ms, window_ms))
         .map(|agent| agent.id.clone())
         .collect();
     // Descendants follow the parent. A stale child of a live parent stays;
@@ -27,6 +28,8 @@ pub fn active_ids(agents: &[Agent], now_ms: i64, window_ms: i64) -> HashSet<Stri
             if let Some(parent) = &agent.parent_id {
                 if ids.contains(parent) {
                     ids.insert(agent.id.clone());
+                } else if locally_or_cloud_active(agent, now_ms, window_ms) {
+                    ids.insert(parent.clone());
                 }
             }
         }
@@ -37,16 +40,24 @@ pub fn active_ids(agents: &[Agent], now_ms: i64, window_ms: i64) -> HashSet<Stri
     ids
 }
 
+fn locally_or_cloud_active(agent: &Agent, now_ms: i64, window_ms: i64) -> bool {
+    if agent.source == SessionOrigin::Cloud {
+        return matches!(agent.state, AgentState::Working | AgentState::Thinking);
+    }
+    agent.pid.is_some() || now_ms.saturating_sub(agent.last_activity_ms) <= window_ms
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AgentState, Attention, Liveness, Provider, TokenSource, Tokens};
+    use crate::{Attention, Liveness, Provider, TokenSource, Tokens};
 
     fn agent(id: &str, parent: Option<&str>, pid: Option<u32>, age_ms: i64) -> Agent {
         Agent {
             id: id.into(),
             parent_id: parent.map(str::to_string),
             provider: Provider::Codex,
+            source: SessionOrigin::Cli,
             color: None,
             server: None,
             bot: "Career Agent".into(),
@@ -82,6 +93,8 @@ mod tests {
             worktree: None,
             reasoning_effort: None,
             git_branch: None,
+            pr_url: None,
+            goal: None,
             agent_path: None,
             depth: u32::from(parent.is_some()),
             children: vec![],
@@ -105,5 +118,19 @@ mod tests {
             assert!(ids.contains(id), "{id}");
         }
         assert!(!ids.contains("stale"));
+    }
+
+    #[test]
+    fn cloud_working_ignores_the_local_window() {
+        let now = 1_000_000;
+        let mut working = agent("grok:bc-working", None, None, 10 * 60_000);
+        working.source = SessionOrigin::Cloud;
+        working.state = AgentState::Working;
+        let mut finished = agent("grok:bc-done", None, None, 5_000);
+        finished.source = SessionOrigin::Cloud;
+        finished.state = AgentState::Done;
+        let ids = active_ids(&[working, finished], now, 120_000);
+        assert!(ids.contains("grok:bc-working"));
+        assert!(!ids.contains("grok:bc-done"));
     }
 }
