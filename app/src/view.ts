@@ -215,6 +215,16 @@ function chip(agent: Agent): { text: string; cls: string } {
   return { text: word[agent.state] ?? agent.state, cls: "" };
 }
 
+/** Minutes on this run. A finished cloud run keeps its own duration instead of the time since the agent was first created. */
+function taskMins(agent: Agent, now: number): number | null {
+  if (agent.source === "cloud" && agent.ended_at && agent.state !== "working" && agent.state !== "thinking") {
+    const start = Date.parse(agent.started_at);
+    const end = Date.parse(agent.ended_at);
+    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) return Math.max(0, Math.floor((end - start) / 60000));
+  }
+  return onTask(agent.started_at, now);
+}
+
 function clock(mins: number | null, words: boolean): string {
   if (mins == null) return "";
   if (mins < 1) return "just now";
@@ -268,7 +278,7 @@ function tileClass(agent: Agent, selected: boolean, span = false): string {
 
 function tileNine(bot: BotView, input: ScreenInput, selected: boolean): string {
   const lead = bot.lead;
-  const mins = onTask(lead.started_at, input.now);
+  const mins = taskMins(lead, input.now);
   const time = clock(mins, false);
   const sprite = face(bot, input.appearance.characters);
   return (
@@ -281,7 +291,7 @@ function tileNine(bot: BotView, input: ScreenInput, selected: boolean): string {
 
 function tileFour(bot: BotView, input: ScreenInput, selected: boolean, span = false): string {
   const lead = bot.lead;
-  const mins = onTask(lead.started_at, input.now);
+  const mins = taskMins(lead, input.now);
   const time = clock(mins, true);
   const sprite = face(bot, input.appearance.characters);
   const steps = lead.steps ?? [];
@@ -302,7 +312,7 @@ function tileOne(bot: BotView, input: ScreenInput, snap: FeedSnapshot): string {
   const lead = bot.lead;
   const sprite = face(bot, input.appearance.characters);
   const line = phrase(lead);
-  const mins = onTask(lead.started_at, input.now);
+  const mins = taskMins(lead, input.now);
   const steps = lead.steps ?? [];
   const current = steps.findIndex((step) => step.status === "current");
   const at = current >= 0 ? current : steps.findIndex((step) => step.status !== "done");
@@ -424,7 +434,7 @@ function mapLine(kind: string, text: string): Omit<LogLine, "ts"> | null {
   const body = raw.slice(0, 80);
   switch (kind) {
     case "start":
-      return { cls: "", mark: "", text: "Starting up…" };
+      return { cls: "", mark: "", text: body === "Started a run" ? body : "Starting up…" };
     case "read":
       return { cls: "", mark: "", text: body ? `Read ${body}` : "Read" };
     case "edit":
@@ -450,6 +460,7 @@ function mapLine(kind: string, text: string): Omit<LogLine, "ts"> | null {
     case "plan":
       return { cls: "", mark: "", text: body ? `Planned ${body}` : "Planned" };
     case "finish":
+      if (body === "Cancelled" || body.startsWith("Finished")) return { cls: "", mark: "", text: body };
       return { cls: "", mark: "", text: "Finished" };
     case "error":
       return { cls: "err", mark: "!", text: body || "Something failed" };
@@ -489,7 +500,7 @@ function botView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, hint: str
   const sprite = spriteForAgent(agent, input.appearance.characters);
   const state = visualOf(agent, input.now);
   const line = phrase(agent);
-  const mins = onTask(agent.started_at, input.now);
+  const mins = taskMins(agent, input.now);
   const status = chip(agent);
   const steps = agent.steps ?? [];
   const current = steps.findIndex((step) => step.status === "current");
@@ -553,7 +564,7 @@ function botView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, hint: str
 }
 
 function logStatus(agent: Agent, now: number): { text: string; cls: string } {
-  const mins = onTask(agent.started_at, now);
+  const mins = taskMins(agent, now);
   const dur = mins == null ? "" : ` · ${clock(mins, true)}`;
   const steps = agent.steps ?? [];
   const current = steps.findIndex((step) => step.status === "current");

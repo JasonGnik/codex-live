@@ -62,6 +62,7 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
     let present: Vec<_> = checks.iter().filter(|h| h.present).collect();
     let all = |f: fn(&crate::source::SourceHealth) -> bool| present.iter().all(|h| f(h));
     let db_readable = all(|h| h.store_readable);
+    let warnings = checks.iter().filter_map(|h| h.warning.clone()).collect();
     Json(Health {
         ok: db_readable,
         db_readable,
@@ -69,6 +70,7 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
         process_scan: all(|h| h.process_scan),
         now_ms: state.config.now_ms.unwrap_or_else(crate::time::now_ms),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        warnings,
     })
 }
 

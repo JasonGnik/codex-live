@@ -50,3 +50,4 @@ Each feature file starts with an H1 and one paragraph of user-visible behavior, 
 - [Active agents](./active.md) covers the active-only playground, the empty state, and the show-recent toggle.
 - [Floating widget](./widget.md) covers auto-open, drag, the charm, the saved position, the full-screen panel policy, the transparent shell, and launch at login.
 - [Grokagatchi device](./device.md) covers the buttons, the nap zone, the phrase and step fields, the shells and character pickers, the reserved Friends page, reduced motion, and the paused charm.
+- [Cloud agents](./cloud.md) covers Grok Build cloud and Codex cloud in the same grid: key present or absent, status and usage mapping, the Codex CLI, id prefixes, Main versus Sleeping, GET-only reads, and keys kept out of logs.

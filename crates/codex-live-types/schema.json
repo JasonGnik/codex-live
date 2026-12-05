@@ -144,6 +144,13 @@
           "default": "",
           "type": "string"
         },
+        "pr_url": {
+          "description": "Pull request URL from a cloud run. Local sessions leave this unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "provider": {
           "$ref": "#/definitions/Provider"
         },
@@ -165,6 +172,14 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "source": {
+          "description": "`cli` for a local session, `cloud` for Grok Build cloud or Codex cloud. Omitted on the wire when `cli`, so older snapshots still parse.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SessionOrigin"
+            }
           ]
         },
         "started_at": {
@@ -361,6 +376,13 @@
         },
         "version": {
           "type": "string"
+        },
+        "warnings": {
+          "description": "Non-secret cloud-source problems (CLI missing, not logged in, key rejected). Empty when every configured cloud source is quiet. Omitted on the wire then, so a feed with no cloud key keeps the previous health shape.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -581,6 +603,14 @@
         }
       }
     },
+    "SessionOrigin": {
+      "description": "Where the session was observed. Local files are `cli`. A cloud API or `codex cloud` task is `cloud`. Absent on the wire means `cli`.\n\nLiveness for `cloud` comes from that source. The 120s local window does not apply.",
+      "type": "string",
+      "enum": [
+        "cli",
+        "cloud"
+      ]
+    },
     "SourceStatus": {
       "type": "object",
       "required": [
@@ -604,6 +634,14 @@
         },
         "provider": {
           "$ref": "#/definitions/Provider"
+        },
+        "source": {
+          "description": "`cloud` when this row is the cloud API or CLI, not the local session files. Omitted on the wire for local sources.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SessionOrigin"
+            }
+          ]
         }
       }
     },
@@ -867,7 +905,7 @@
           ]
         },
         {
-          "description": "Breakdown from the newest rollout `token_count` event.",
+          "description": "Breakdown from the newest rollout `token_count` event, or from a cloud usage payload mapped onto the same split (cached, output, total). `uncached_input` stays 0 when the API has not separated fresh input from cache.",
           "type": "string",
           "enum": [
             "rollout"

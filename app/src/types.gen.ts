@@ -56,6 +56,15 @@ export type LogKind =
   | "start"
   | "ask";
 /**
+ * Where the session was observed. Local files are `cli`. A cloud API or `codex cloud` task is `cloud`. Absent on the wire means `cli`.
+ *
+ * Liveness for `cloud` comes from that source. The 120s local window does not apply.
+ *
+ * This interface was referenced by `CodexLiveFeed`'s JSON-Schema
+ * via the `definition` "SessionOrigin".
+ */
+export type SessionOrigin = "cli" | "cloud";
+/**
  * What the agent is doing right now, derived from rollout events plus process liveness.
  *
  * This interface was referenced by `CodexLiveFeed`'s JSON-Schema
@@ -93,6 +102,10 @@ export interface Health {
   process_scan: boolean;
   sessions_dir: boolean;
   version: string;
+  /**
+   * Non-secret cloud-source problems (CLI missing, not logged in, key rejected). Empty when every configured cloud source is quiet. Omitted on the wire then, so a feed with no cloud key keeps the previous health shape.
+   */
+  warnings?: string[];
 }
 /**
  * Body of `GET /summary` and of each `summary` event on `GET /events`.
@@ -178,6 +191,10 @@ export interface Agent {
    * One plain-English line from the latest event (`Running tests`, `Editing feed.rs`). Never a prompt, a secret, or the raw command. Falls back to a state word.
    */
   plain_activity?: string;
+  /**
+   * Pull request URL from a cloud run. Local sessions leave this unset.
+   */
+  pr_url?: string | null;
   provider: Provider;
   reasoning_effort?: string | null;
   /**
@@ -188,6 +205,10 @@ export interface Agent {
    * Host of the codex-live server this agent was read from. Set when a client merges more than one server. A single server leaves it unset.
    */
   server?: string | null;
+  /**
+   * `cli` for a local session, `cloud` for Grok Build cloud or Codex cloud. Omitted on the wire when `cli`, so older snapshots still parse.
+   */
+  source?: SessionOrigin;
   /**
    * ISO-8601 UTC.
    */
@@ -382,6 +403,10 @@ export interface SourceStatus {
    */
   process_scan: boolean;
   provider: Provider;
+  /**
+   * `cloud` when this row is the cloud API or CLI, not the local session files. Omitted on the wire for local sources.
+   */
+  source?: SessionOrigin;
 }
 /**
  * Body of a `delta` event on `GET /events?delta=true`, sent after an initial full `summary`.

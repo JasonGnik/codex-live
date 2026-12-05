@@ -1,0 +1,1296 @@
+//! Grok Build cloud agents: `GET https://api.cursor.com/v1/agents`.
+//!
+//! Auth is `GROK_DASHBOARD_API_KEY` (a Grok Dashboard user API key). A missing key
+//! skips this source quietly: nothing is logged and nothing is invented. The list
+//! is polled every 15s. An ACTIVE agent also gets `GET /v1/agents/{id}` and its
+//! latest run. `GET /v1/agents/{id}/usage` is slower and is not called on every
+//! poll. `429` honors `Retry-After`.
+//!
+//! Mapped onto the shared [`Agent`] (`source = cloud`, id `grok:` + the bc- id):
+//!
+//! | Cloud field | Agent field |
+//! |---|---|
+//! | run `CREATING` / `RUNNING` / `WAITING_FOR_BACKGROUND_WORK` | `state = working` |
+//! | last run `FINISHED` and agent `IDLE` | `state = done` |
+//! | run `ERROR` | `state = error` |
+//! | `CANCELLED` / `EXPIRED` / `ARCHIVED` | `state = done` |
+//! | latest run `createdAt` | `started_at` (this run, not the agent's first launch) |
+//! | `git.branches[].prUrl` (first) | `pr_url` |
+//! | `git.branches[].branch` (first) | `git_branch` |
+//! | short agent `name`, else `repos[].url` or `repoUrl` | `bot`: `Grok Build · {name}`, else the repo, else `Grok Build` |
+//! | `usage.cacheReadTokens` | `tokens.cached_input` |
+//! | `usage.outputTokens` | `tokens.output` |
+//! | `usage.totalTokens` | `tokens.total` |
+//! | — | `uncached_input` stays 0. `new_tokens` is output only, so cache is not spend |
+//! | — | `pid` stays null. `model` stays unset. `needs_you` stays unused |
+//! | — | `parent_id` and `children` stay empty. A cloud agent is not a helper |
+//!
+//! `plain_activity` is a status phrase (`Running in the cloud`, `Waiting on background work`,
+//! `Opened a pull request`). A short agent name may label the tile. Prompt-like names
+//! and run `result` text are not copied. `recent_log` is one line per run from
+//! `GET /v1/agents/{id}/runs` (at most 10 runs): `Started a run`, `Opened a pull request`,
+//! and a terminal line (`Finished · 14 min`, `Stopped with an error`, `Cancelled`).
+//! The array is newest last, same as a local session, so the log screen shows the
+//! latest run first. Runs are fetched only for ACTIVE agents and agents updated in
+//! the last 24 hours, and the list is cached until `updatedAt` changes.
+//! Token counts use `tokens.source = rollout` so the current LCD shows this run's
+//! tokens apart from cache. The numbers come from the usage endpoint, not a rollout file.
+
+use super::cloud_http::{self, basic_authorization, CloudGet};
+use super::{SessionSource, SnapshotRequest, SourceHealth, SourceSnapshot};
+use crate::time::{iso_from_ms, parse_iso_ms};
+use codex_live_types::{
+    Agent, AgentState, Attention, Liveness, LogEntry, LogKind, Provider, SessionOrigin,
+    SourceStatus, TokenSource, Tokens,
+};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+const LIST_LIMIT: u32 = 100;
+const MAX_ACTIVE_DETAILS: usize = 20;
+const MAX_USAGE_PER_POLL: usize = 4;
+const MAX_RUN_LISTS: usize = 8;
+const MAX_RUNS: usize = 10;
+const MAX_LOG_LINES: usize = 20;
+const RUN_HISTORY_MS: i64 = 24 * 3_600_000;
+
+pub const REJECTED: &str = "grok cloud rejected the API key";
+pub const RATE_LIMITED: &str = "grok cloud rate limited";
+pub const UNREADABLE: &str = "grok cloud returned unreadable JSON";
+
+pub struct GrokCloudSource {
+    key: Option<String>,
+    base: String,
+    poll_ms: i64,
+    usage_ms: i64,
+    http: Arc<dyn CloudGet>,
+    cache: Mutex<Cache>,
+}
+
+struct Cache {
+    fetched_at_ms: Option<i64>,
+    retry_until_ms: i64,
+    agents: Vec<Agent>,
+    threads_total: u32,
+    error: Option<String>,
+    runs: HashMap<String, RunView>,
+    /// Run list keyed by agent id. The stamp is the agent `updatedAt` it was fetched for.
+    run_lists: HashMap<String, (i64, Vec<RunView>)>,
+    usage: HashMap<String, (i64, Tokens)>,
+    logged: Option<String>,
+}
+
+#[derive(Clone)]
+struct RunView {
+    id: String,
+    status: String,
+    created_ms: Option<i64>,
+    updated_ms: Option<i64>,
+    duration_ms: Option<i64>,
+    branch: Option<String>,
+    pr_url: Option<String>,
+    repo_url: Option<String>,
+}
+
+struct Listed {
+    id: String,
+    status: String,
+    created_ms: Option<i64>,
+    updated_ms: Option<i64>,
+    latest_run_id: Option<String>,
+    repo_urls: Vec<String>,
+    /// Short display name from the list payload. Used only when it is a safe label.
+    name: Option<String>,
+}
+
+impl GrokCloudSource {
+    pub fn new(
+        key: Option<String>,
+        base: String,
+        poll_ms: i64,
+        usage_ms: i64,
+        http: Arc<dyn CloudGet>,
+    ) -> Self {
+        Self {
+            key: key.filter(|k| !k.trim().is_empty()),
+            base: base.trim().trim_end_matches('/').to_string(),
+            poll_ms: poll_ms.max(1_000),
+            usage_ms: usage_ms.max(poll_ms.max(1_000)),
+            http,
+            cache: Mutex::new(Cache {
+                fetched_at_ms: None,
+                retry_until_ms: 0,
+                agents: Vec::new(),
+                threads_total: 0,
+                error: None,
+                runs: HashMap::new(),
+                run_lists: HashMap::new(),
+                usage: HashMap::new(),
+                logged: None,
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn log_once(cache: &mut Cache, msg: &str) {
+        if cache.logged.as_deref() != Some(msg) {
+            cloud_http::note(msg);
+            cache.logged = Some(msg.to_string());
+        }
+    }
+
+    fn refresh(&self, req: &SnapshotRequest) {
+        let Some(key) = &self.key else {
+            return;
+        };
+        let now = req.now_ms;
+        {
+            let cache = self.lock();
+            if now < cache.retry_until_ms {
+                return;
+            }
+            if cache
+                .fetched_at_ms
+                .is_some_and(|at| now.saturating_sub(at) < self.poll_ms)
+            {
+                return;
+            }
+        }
+        let auth = basic_authorization(key);
+        let list_url = format!("{}/v1/agents?limit={LIST_LIMIT}", self.base);
+        let listed = self.http.get(&list_url, &auth);
+        if listed.status == 429 {
+            let wait = listed.retry_after_secs.unwrap_or(60).clamp(1, 900) as i64 * 1000;
+            let mut cache = self.lock();
+            cache.retry_until_ms = now.saturating_add(wait);
+            cache.error = Some(RATE_LIMITED.into());
+            Self::log_once(&mut cache, RATE_LIMITED);
+            return;
+        }
+        if listed.status == 401 || listed.status == 403 {
+            let mut cache = self.lock();
+            cache.fetched_at_ms = Some(now);
+            cache.agents.clear();
+            cache.threads_total = 0;
+            cache.error = Some(REJECTED.into());
+            Self::log_once(&mut cache, REJECTED);
+            return;
+        }
+        if listed.status != 200 {
+            let msg = if listed.status == 0 {
+                "grok cloud list failed".to_string()
+            } else {
+                format!("grok cloud list failed (HTTP {})", listed.status)
+            };
+            let mut cache = self.lock();
+            cache.fetched_at_ms = Some(now);
+            cache.error = Some(msg.clone());
+            Self::log_once(&mut cache, &msg);
+            return;
+        }
+        let page: Value = match serde_json::from_str(&listed.body) {
+            Ok(v) => v,
+            Err(_) => {
+                let mut cache = self.lock();
+                cache.fetched_at_ms = Some(now);
+                cache.error = Some(UNREADABLE.into());
+                Self::log_once(&mut cache, UNREADABLE);
+                return;
+            }
+        };
+        let items = page
+            .get("items")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut listed_agents = Vec::new();
+        for item in &items {
+            if let Some(row) = parse_listed(item) {
+                listed_agents.push(row);
+            }
+        }
+        let threads_total = listed_agents.len() as u32;
+        let mut usage_left = MAX_USAGE_PER_POLL;
+        let mut runs = HashMap::new();
+        let mut run_lists = HashMap::new();
+        let mut usage = HashMap::new();
+        {
+            let cache = self.lock();
+            runs.clone_from(&cache.runs);
+            run_lists.clone_from(&cache.run_lists);
+            usage.clone_from(&cache.usage);
+        }
+        let mut history: Vec<&Listed> = listed_agents
+            .iter()
+            .filter(|row| wants_run_history(row, now))
+            .collect();
+        history.sort_by(|a, b| {
+            let rank = |row: &Listed| {
+                if row.status.eq_ignore_ascii_case("ACTIVE") {
+                    0
+                } else {
+                    1
+                }
+            };
+            rank(a)
+                .cmp(&rank(b))
+                .then(b.updated_ms.unwrap_or(0).cmp(&a.updated_ms.unwrap_or(0)))
+        });
+        let mut lists_left = MAX_RUN_LISTS;
+        let mut lists_fresh: HashSet<String> = HashSet::new();
+        for row in &history {
+            let stamp = row.updated_ms.unwrap_or(0);
+            if run_lists.get(&row.id).is_some_and(|(at, _)| *at == stamp) {
+                lists_fresh.insert(row.id.clone());
+                continue;
+            }
+            if lists_left == 0 {
+                continue;
+            }
+            lists_left -= 1;
+            match self.fetch(
+                &format!("/v1/agents/{}/runs?limit={MAX_RUNS}", row.id),
+                &auth,
+            ) {
+                Fetch::Limited(secs) => {
+                    self.limited(now, secs);
+                    return;
+                }
+                Fetch::Body(body) => {
+                    run_lists.insert(row.id.clone(), (stamp, parse_run_list(&body)));
+                }
+                Fetch::Miss => {}
+            }
+        }
+        let mut detail_ids = Vec::new();
+        for row in &listed_agents {
+            let active = row.status.eq_ignore_ascii_case("ACTIVE");
+            if active && detail_ids.len() < MAX_ACTIVE_DETAILS {
+                detail_ids.push(row.id.clone());
+            }
+            let list_fresh = lists_fresh.contains(&row.id);
+            let tracked = detail_ids.iter().any(|id| id == &row.id);
+            if wants_run_history(row, now)
+                && row.latest_run_id.is_some()
+                && (tracked || !list_fresh)
+            {
+                if let Some(id) = row.latest_run_id.as_deref().filter(|id| safe_id(id)) {
+                    // A detail cached for a previous updatedAt must not cover the new list.
+                    if !list_fresh {
+                        runs.remove(id);
+                    }
+                    if !runs.contains_key(id) {
+                        match self.fetch(&format!("/v1/agents/{}/runs/{id}", row.id), &auth) {
+                            Fetch::Limited(secs) => {
+                                self.limited(now, secs);
+                                return;
+                            }
+                            Fetch::Body(body) => {
+                                if let Some(mut run) = parse_run(&body) {
+                                    if run.id.is_empty() {
+                                        run.id = id.to_string();
+                                    }
+                                    runs.insert(id.to_string(), run);
+                                }
+                            }
+                            Fetch::Miss => {}
+                        }
+                    }
+                }
+            }
+            let stale = usage
+                .get(&row.id)
+                .map(|(at, _)| now.saturating_sub(*at) >= self.usage_ms)
+                .unwrap_or(true);
+            if stale && usage_left > 0 && !row.status.eq_ignore_ascii_case("ARCHIVED") {
+                usage_left -= 1;
+                match self.fetch(&format!("/v1/agents/{}/usage", row.id), &auth) {
+                    Fetch::Limited(secs) => {
+                        self.limited(now, secs);
+                        return;
+                    }
+                    Fetch::Body(body) => {
+                        if let Some(tokens) = usage_tokens(&body) {
+                            usage.insert(row.id.clone(), (now, tokens));
+                        }
+                    }
+                    Fetch::Miss => {}
+                }
+            }
+        }
+        let mut repos: HashMap<String, Vec<String>> = HashMap::new();
+        for id in &detail_ids {
+            match self.fetch(&format!("/v1/agents/{id}"), &auth) {
+                Fetch::Limited(secs) => {
+                    self.limited(now, secs);
+                    return;
+                }
+                Fetch::Body(full) => {
+                    if let Some(parsed) = parse_listed(&full) {
+                        repos.insert(id.clone(), parsed.repo_urls);
+                    }
+                }
+                Fetch::Miss => {}
+            }
+        }
+        let agents = listed_agents
+            .iter()
+            .filter_map(|row| {
+                let history = history_for(row, &run_lists, &runs);
+                let run = row
+                    .latest_run_id
+                    .as_ref()
+                    .and_then(|id| runs.get(id).cloned())
+                    .or_else(|| {
+                        history
+                            .iter()
+                            .find(|run| row.latest_run_id.as_deref() == Some(run.id.as_str()))
+                            .cloned()
+                    });
+                let extra = repos.get(&row.id);
+                let mut item = row.clone_meta();
+                if let Some(urls) = extra {
+                    if !urls.is_empty() {
+                        item.repo_urls = urls.clone();
+                    }
+                }
+                let tokens = usage.get(&row.id).map(|(_, t)| t.clone());
+                map_one(&item, run.as_ref(), &history, tokens.as_ref(), req)
+            })
+            .collect();
+        let mut cache = self.lock();
+        cache.fetched_at_ms = Some(now);
+        cache.retry_until_ms = 0;
+        cache.agents = agents;
+        cache.threads_total = threads_total;
+        cache.error = None;
+        cache.logged = None;
+        cache.runs = runs;
+        cache.run_lists = run_lists;
+        cache.usage = usage;
+    }
+
+    fn fetch(&self, path: &str, auth: &str) -> Fetch {
+        let resp = self.http.get(&format!("{}{path}", self.base), auth);
+        if resp.status == 429 {
+            return Fetch::Limited(resp.retry_after_secs.unwrap_or(60));
+        }
+        if resp.status != 200 {
+            return Fetch::Miss;
+        }
+        match serde_json::from_str(&resp.body) {
+            Ok(v) => Fetch::Body(v),
+            Err(_) => Fetch::Miss,
+        }
+    }
+
+    fn limited(&self, now: i64, secs: u64) {
+        let wait = secs.clamp(1, 900) as i64 * 1000;
+        let mut cache = self.lock();
+        cache.retry_until_ms = now.saturating_add(wait);
+        cache.error = Some(RATE_LIMITED.into());
+        Self::log_once(&mut cache, RATE_LIMITED);
+    }
+}
+
+enum Fetch {
+    Body(Value),
+    Limited(u64),
+    Miss,
+}
+
+impl Listed {
+    fn clone_meta(&self) -> Listed {
+        Listed {
+            id: self.id.clone(),
+            status: self.status.clone(),
+            created_ms: self.created_ms,
+            updated_ms: self.updated_ms,
+            latest_run_id: self.latest_run_id.clone(),
+            repo_urls: self.repo_urls.clone(),
+            name: self.name.clone(),
+        }
+    }
+}
+
+impl SessionSource for GrokCloudSource {
+    fn provider(&self) -> Provider {
+        Provider::Grok
+    }
+
+    fn snapshot(&self, req: &SnapshotRequest) -> SourceSnapshot {
+        if self.key.is_none() {
+            self.refresh(req);
+            return super::absent(Provider::Grok);
+        }
+        self.refresh(req);
+        let cache = self.lock();
+        let ok = cache.error.is_none();
+        SourceSnapshot {
+            present: true,
+            agents: cache.agents.clone(),
+            threads_total: cache.threads_total,
+            rate_limits: None,
+            processes: Vec::new(),
+            status: SourceStatus {
+                provider: Provider::Grok,
+                source: SessionOrigin::Cloud,
+                ok,
+                process_scan: false,
+                error: cache.error.clone(),
+            },
+        }
+    }
+
+    fn health(&self) -> SourceHealth {
+        let warning = self.lock().error.clone();
+        SourceHealth {
+            present: false,
+            store_readable: true,
+            sessions_dir: true,
+            process_scan: true,
+            warning,
+        }
+    }
+}
+
+fn wants_run_history(row: &Listed, now: i64) -> bool {
+    if row.status.eq_ignore_ascii_case("ARCHIVED") {
+        return false;
+    }
+    if row.status.eq_ignore_ascii_case("ACTIVE") {
+        return true;
+    }
+    row.updated_ms
+        .is_some_and(|at| now.saturating_sub(at) <= RUN_HISTORY_MS)
+}
+
+fn history_for(
+    row: &Listed,
+    lists: &HashMap<String, (i64, Vec<RunView>)>,
+    details: &HashMap<String, RunView>,
+) -> Vec<RunView> {
+    let mut runs = lists
+        .get(&row.id)
+        .map(|(_, runs)| runs.clone())
+        .unwrap_or_default();
+    if let Some(id) = &row.latest_run_id {
+        if let Some(detail) = details.get(id) {
+            if let Some(slot) = runs.iter_mut().find(|run| &run.id == id) {
+                *slot = detail.clone();
+            } else {
+                runs.insert(0, detail.clone());
+            }
+        }
+    }
+    runs
+}
+
+fn map_one(
+    item: &Listed,
+    run: Option<&RunView>,
+    history: &[RunView],
+    usage: Option<&Tokens>,
+    req: &SnapshotRequest,
+) -> Option<Agent> {
+    let (state, phrase, attention_kind) = classify(
+        &item.status,
+        run.map(|r| r.status.as_str()),
+        run.and_then(|r| r.pr_url.as_deref()).is_some(),
+    );
+    let last_ms = [item.updated_ms, run.and_then(|r| r.updated_ms)]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(req.now_ms);
+    let age = req.now_ms.saturating_sub(last_ms);
+    if !matches!(state, AgentState::Working | AgentState::Thinking) && age > req.window_ms {
+        return None;
+    }
+    let attention = match attention_kind {
+        AttentionKind::None => Attention::None,
+        AttentionKind::Error => Attention::Error,
+        AttentionKind::FinishedIfRecent if age <= req.recent_ms => Attention::Finished,
+        AttentionKind::FinishedIfRecent => Attention::None,
+    };
+    let liveness = if state == AgentState::Error {
+        Liveness::Inactive
+    } else if matches!(state, AgentState::Working | AgentState::Thinking) {
+        Liveness::Live
+    } else if age <= req.recent_ms {
+        Liveness::Recent
+    } else {
+        Liveness::Inactive
+    };
+    let repo = item
+        .repo_urls
+        .iter()
+        .find_map(|u| short_repo(u))
+        .or_else(|| run.and_then(|r| r.repo_url.as_deref()).and_then(short_repo));
+    let live = matches!(state, AgentState::Working | AgentState::Thinking);
+    let started_ms = run.and_then(|r| r.created_ms).or(item.created_ms);
+    let ended_ms = if live {
+        None
+    } else {
+        Some(
+            match (
+                run.and_then(|r| r.created_ms),
+                run.and_then(|r| r.duration_ms),
+            ) {
+                (Some(start), Some(dur)) => start.saturating_add(dur.max(0)),
+                _ => last_ms,
+            },
+        )
+    };
+    Some(Agent {
+        id: format!("grok:{}", item.id),
+        parent_id: None,
+        provider: Provider::Grok,
+        source: SessionOrigin::Cloud,
+        color: None,
+        server: None,
+        bot: cloud_bot(item.name.as_deref(), repo),
+        nickname: None,
+        state,
+        status: state.as_status().to_string(),
+        current_activity: phrase.to_string(),
+        plain_activity: phrase.to_string(),
+        steps: Vec::new(),
+        attention,
+        recent_log: run_log(history),
+        tokens: usage.cloned().unwrap_or_else(empty_tokens).finish(),
+        model: None,
+        started_at: started_ms.map(iso_from_ms).unwrap_or_default(),
+        ended_at: ended_ms.map(iso_from_ms),
+        liveness,
+        pid: None,
+        cwd: String::new(),
+        worktree: None,
+        reasoning_effort: None,
+        git_branch: run.and_then(|r| r.branch.clone()),
+        pr_url: run.and_then(|r| r.pr_url.clone()),
+        agent_path: None,
+        depth: 0,
+        children: Vec::new(),
+        last_activity_at: iso_from_ms(last_ms),
+        last_activity_ms: last_ms,
+    })
+}
+
+enum AttentionKind {
+    None,
+    Error,
+    FinishedIfRecent,
+}
+
+fn classify(
+    agent_status: &str,
+    run_status: Option<&str>,
+    has_pr: bool,
+) -> (AgentState, &'static str, AttentionKind) {
+    let agent = agent_status.to_ascii_uppercase();
+    let run = run_status.unwrap_or("").to_ascii_uppercase();
+    if agent == "ARCHIVED" || run == "ARCHIVED" {
+        return (AgentState::Done, "Archived", AttentionKind::None);
+    }
+    match run.as_str() {
+        "CREATING" | "RUNNING" => (
+            AgentState::Working,
+            "Running in the cloud",
+            AttentionKind::None,
+        ),
+        "WAITING_FOR_BACKGROUND_WORK" => (
+            AgentState::Working,
+            "Waiting on background work",
+            AttentionKind::None,
+        ),
+        "ERROR" => (AgentState::Error, "Run failed", AttentionKind::Error),
+        "CANCELLED" => (AgentState::Done, "Cancelled", AttentionKind::None),
+        "EXPIRED" => (AgentState::Done, "Expired", AttentionKind::None),
+        "FINISHED" if agent == "ACTIVE" => (
+            AgentState::Working,
+            "Running in the cloud",
+            AttentionKind::None,
+        ),
+        "FINISHED" => {
+            let phrase = if has_pr {
+                "Opened a pull request"
+            } else {
+                "Finished"
+            };
+            (AgentState::Done, phrase, AttentionKind::FinishedIfRecent)
+        }
+        _ if agent == "ACTIVE" => (
+            AgentState::Working,
+            "Running in the cloud",
+            AttentionKind::None,
+        ),
+        _ => (
+            AgentState::Done,
+            "Finished",
+            AttentionKind::FinishedIfRecent,
+        ),
+    }
+}
+
+fn parse_listed(v: &Value) -> Option<Listed> {
+    let id = v.get("id").and_then(|s| s.as_str()).unwrap_or("").trim();
+    if !safe_id(id) {
+        return None;
+    }
+    Some(Listed {
+        id: id.to_string(),
+        status: v
+            .get("status")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string(),
+        created_ms: time_field(v, &["createdAt", "created_at"]),
+        updated_ms: time_field(v, &["updatedAt", "updated_at"]),
+        latest_run_id: text_field(v, &["latestRunId", "latest_run_id"]).filter(|id| safe_id(id)),
+        repo_urls: repo_urls(v),
+        name: text_field(v, &["name"]),
+    })
+}
+
+/// A short name is its own tile (`Grok Build · Sidebar`). A prompt-like name is
+/// dropped and the repo short name is used instead, then `Grok Build`.
+fn cloud_bot(name: Option<&str>, repo: Option<String>) -> String {
+    if let Some(name) = name.map(str::trim).filter(|n| safe_label(n)) {
+        return format!("Grok Build · {name}");
+    }
+    repo.unwrap_or_else(|| "Grok Build".to_string())
+}
+
+fn safe_label(name: &str) -> bool {
+    let t = name.trim();
+    if t.is_empty() || t.chars().count() > 40 || t.contains('\n') || t.contains('\r') {
+        return false;
+    }
+    if t.split_whitespace().count() > 6 {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    !(lower.contains("you are")
+        || lower.contains("ignore ")
+        || lower.contains("instruction")
+        || lower.contains("do not ")
+        || lower.contains("sk-")
+        || lower.contains("bearer ")
+        || lower.contains("api_key")
+        || lower.contains("token"))
+}
+
+fn parse_run_list(v: &Value) -> Vec<RunView> {
+    let items = v
+        .get("items")
+        .and_then(|v| v.as_array())
+        .or_else(|| v.as_array());
+    let Some(items) = items else {
+        return Vec::new();
+    };
+    items.iter().filter_map(parse_run).take(MAX_RUNS).collect()
+}
+
+fn parse_run(v: &Value) -> Option<RunView> {
+    let id = text_field(v, &["id"]).unwrap_or_default();
+    if !id.is_empty() && !safe_id(&id) {
+        return None;
+    }
+    let mut branch = None;
+    let mut pr_url = None;
+    let mut repo_url = None;
+    if let Some(branches) = v.pointer("/git/branches").and_then(|b| b.as_array()) {
+        for b in branches {
+            if branch.is_none() {
+                branch = text_of(b, "branch").filter(|s| !s.is_empty());
+            }
+            if pr_url.is_none() {
+                pr_url = text_field(b, &["prUrl", "pr_url"])
+                    .filter(|s| s.starts_with("https://") || s.starts_with("http://"));
+            }
+            if repo_url.is_none() {
+                repo_url = text_field(b, &["repoUrl", "repo_url"]);
+            }
+        }
+    }
+    Some(RunView {
+        id,
+        status: v
+            .get("status")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string(),
+        created_ms: time_field(v, &["createdAt", "created_at"]),
+        updated_ms: time_field(v, &["updatedAt", "updated_at"]),
+        duration_ms: json_u64(v, "durationMs")
+            .or_else(|| json_u64(v, "duration_ms"))
+            .map(|n| n as i64),
+        branch,
+        pr_url,
+        repo_url,
+    })
+}
+
+/// Newest last, capped at 20. Each run contributes a start line, a pull-request
+/// line when one exists, and a terminal line. Result text is never copied.
+fn run_log(runs: &[RunView]) -> Vec<LogEntry> {
+    let mut ordered: Vec<&RunView> = runs.iter().filter(|run| !run.id.is_empty()).collect();
+    ordered.sort_by_key(|run| (run.created_ms.unwrap_or(0), run.id.as_str()));
+    if ordered.len() > MAX_RUNS {
+        ordered = ordered.split_off(ordered.len() - MAX_RUNS);
+    }
+    let mut lines = Vec::new();
+    for run in ordered {
+        let start = run.created_ms;
+        if let Some(ms) = start {
+            lines.push(log_line(ms, LogKind::Start, "Started a run"));
+        }
+        if run.pr_url.is_some() {
+            let at = run.updated_ms.or(start).unwrap_or(0);
+            lines.push(log_line(at, LogKind::OpenPr, ""));
+        }
+        if let Some((ms, kind, text)) = terminal_line(run) {
+            lines.push(log_line(ms, kind, &text));
+        }
+    }
+    if lines.len() > MAX_LOG_LINES {
+        lines = lines.split_off(lines.len() - MAX_LOG_LINES);
+    }
+    lines
+}
+
+fn terminal_line(run: &RunView) -> Option<(i64, LogKind, String)> {
+    let status = run.status.to_ascii_uppercase();
+    let at = run
+        .updated_ms
+        .or_else(|| match (run.created_ms, run.duration_ms) {
+            (Some(start), Some(dur)) => Some(start.saturating_add(dur.max(0))),
+            _ => run.created_ms,
+        })?;
+    match status.as_str() {
+        "FINISHED" => Some((at, LogKind::Finish, finished_text(run.duration_ms))),
+        "ERROR" => Some((at, LogKind::Error, "Stopped with an error".into())),
+        "CANCELLED" | "CANCELED" => Some((at, LogKind::Finish, "Cancelled".into())),
+        _ => None,
+    }
+}
+
+fn finished_text(duration_ms: Option<i64>) -> String {
+    let Some(ms) = duration_ms.filter(|ms| *ms >= 0) else {
+        return "Finished".into();
+    };
+    let mins = ms / 60_000;
+    if mins < 1 {
+        return "Finished · just now".into();
+    }
+    if mins < 60 {
+        return format!("Finished · {mins} min");
+    }
+    let hours = mins / 60;
+    let rest = mins % 60;
+    if rest == 0 {
+        format!("Finished · {hours}h")
+    } else {
+        format!("Finished · {hours}h {rest}m")
+    }
+}
+
+fn log_line(ms: i64, kind: LogKind, text: &str) -> LogEntry {
+    LogEntry {
+        ts: iso_from_ms(ms),
+        kind,
+        text: text.to_string(),
+    }
+}
+
+pub(crate) fn usage_tokens(v: &Value) -> Option<Tokens> {
+    let obj = v.get("totalUsage").filter(|v| v.is_object())?;
+    Some(
+        Tokens {
+            cached_input: json_u64(obj, "cacheReadTokens").unwrap_or(0),
+            uncached_input: 0,
+            output: json_u64(obj, "outputTokens").unwrap_or(0),
+            reasoning: 0,
+            total: json_u64(obj, "totalTokens").unwrap_or(0),
+            context_window: None,
+            last_turn_input: None,
+            source: TokenSource::Rollout,
+            new_tokens: 0,
+        }
+        .finish(),
+    )
+}
+
+fn empty_tokens() -> Tokens {
+    Tokens {
+        cached_input: 0,
+        uncached_input: 0,
+        output: 0,
+        reasoning: 0,
+        total: 0,
+        context_window: None,
+        last_turn_input: None,
+        source: TokenSource::None,
+        new_tokens: 0,
+    }
+}
+
+fn repo_urls(v: &Value) -> Vec<String> {
+    v.get("repos")
+        .and_then(|r| r.as_array())
+        .map(|repos| {
+            repos
+                .iter()
+                .filter_map(|r| text_field(r, &["url"]))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn short_repo(url: &str) -> Option<String> {
+    let trimmed = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let name = trimmed.rsplit(['/', ':']).next().unwrap_or("").trim();
+    if name.is_empty()
+        || name.len() > 60
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+fn safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn text_of(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn text_field(v: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| text_of(v, k))
+}
+
+fn time_field(v: &Value, keys: &[&str]) -> Option<i64> {
+    keys.iter().find_map(|k| {
+        let value = v.get(*k)?;
+        if let Some(n) = value.as_i64() {
+            return Some(if n > 10_000_000_000 { n } else { n * 1000 });
+        }
+        value.as_str().and_then(parse_iso_ms)
+    })
+}
+
+fn json_u64(v: &Value, key: &str) -> Option<u64> {
+    let n = v.get(key)?;
+    n.as_u64()
+        .or_else(|| n.as_i64().filter(|i| *i >= 0).map(|i| i as u64))
+        .or_else(|| {
+            n.as_f64()
+                .filter(|f| f.is_finite() && *f >= 0.0)
+                .map(|f| f as u64)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::cloud_http::GetResponse;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const NOW: i64 = 1_796_421_000_000;
+    const KEY: &str = "fixture-dashboard-key-9f3c";
+
+    fn req() -> SnapshotRequest {
+        SnapshotRequest {
+            now_ms: NOW,
+            window_ms: 24 * 3_600_000,
+            recent_ms: 600_000,
+            idle_after_secs: 120,
+            subagent_live_ms: 120_000,
+        }
+    }
+
+    fn fixture(name: &str) -> String {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/cloud/grok")
+            .join(name);
+        fs::read_to_string(path).unwrap()
+    }
+
+    struct Script {
+        hits: Mutex<Vec<String>>,
+        list_failures: AtomicUsize,
+        bump_working: std::sync::atomic::AtomicBool,
+    }
+
+    impl CloudGet for Script {
+        fn get(&self, url: &str, authorization: &str) -> GetResponse {
+            assert!(authorization.starts_with("Basic "), "auth scheme");
+            assert!(!authorization.contains(KEY), "raw key in the header value");
+            self.hits.lock().unwrap().push(path_of(url));
+            let path = path_of(url);
+            if path == "/v1/agents" && self.list_failures.load(Ordering::SeqCst) > 0 {
+                self.list_failures.fetch_sub(1, Ordering::SeqCst);
+                return GetResponse {
+                    status: 429,
+                    retry_after_secs: Some(30),
+                    body: format!("leaked {KEY} and a prompt"),
+                };
+            }
+            let file = match path.as_str() {
+                "/v1/agents" => "list.json",
+                "/v1/agents/bc-working" => "agent-working.json",
+                "/v1/agents/bc-working/runs" => "runs-working.json",
+                "/v1/agents/bc-done/runs" => "runs-done.json",
+                "/v1/agents/bc-error/runs" => "runs-error.json",
+                "/v1/agents/bc-working/runs/run-working" => "run-working.json",
+                "/v1/agents/bc-done/runs/run-done" => "run-done.json",
+                "/v1/agents/bc-error/runs/run-error" => "run-error.json",
+                "/v1/agents/bc-working/usage" => "usage-working.json",
+                _ => {
+                    return GetResponse {
+                        status: 404,
+                        retry_after_secs: None,
+                        body: "{}".into(),
+                    };
+                }
+            };
+            let mut body = fixture(file);
+            if path == "/v1/agents" && self.bump_working.load(Ordering::SeqCst) {
+                body = body.replacen(
+                    "\"updatedAt\": \"2026-12-04T21:35:00.000Z\"",
+                    "\"updatedAt\": \"2026-12-04T21:49:00.000Z\"",
+                    1,
+                );
+            }
+            GetResponse {
+                status: 200,
+                retry_after_secs: None,
+                body,
+            }
+        }
+    }
+
+    fn path_of(url: &str) -> String {
+        let rest = url.split("://").nth(1).unwrap_or(url);
+        let path = rest.split_once('/').map(|(_, p)| p).unwrap_or("");
+        format!("/{}", path.split('?').next().unwrap_or(""))
+            .trim_end_matches('/')
+            .to_string()
+    }
+
+    fn source(script: Arc<Script>) -> GrokCloudSource {
+        GrokCloudSource::new(
+            Some(KEY.into()),
+            "http://127.0.0.1:9".into(),
+            12_000,
+            300_000,
+            script,
+        )
+    }
+
+    #[test]
+    fn missing_key_skips_without_a_call() {
+        let script = Arc::new(Script {
+            hits: Mutex::new(Vec::new()),
+            list_failures: AtomicUsize::new(0),
+            bump_working: std::sync::atomic::AtomicBool::new(false),
+        });
+        let src = GrokCloudSource::new(
+            None,
+            "https://api.cursor.com".into(),
+            12_000,
+            300_000,
+            script.clone(),
+        );
+        let snap = src.snapshot(&req());
+        assert!(!snap.present);
+        assert!(snap.agents.is_empty());
+        assert!(script.hits.lock().unwrap().is_empty());
+        assert!(src.health().warning.is_none());
+    }
+
+    #[test]
+    fn maps_status_usage_and_drops_prompt_text() {
+        let script = Arc::new(Script {
+            hits: Mutex::new(Vec::new()),
+            list_failures: AtomicUsize::new(0),
+            bump_working: std::sync::atomic::AtomicBool::new(false),
+        });
+        let src = source(script.clone());
+        let snap = src.snapshot(&req());
+        assert!(snap.present && snap.status.ok, "{:?}", snap.status.error);
+        let by = |id: &str| snap.agents.iter().find(|a| a.id == id).unwrap().clone();
+        let working = by("grok:bc-working");
+        assert_eq!(working.source, SessionOrigin::Cloud);
+        assert_eq!(working.state, AgentState::Working);
+        assert_eq!(working.bot, "grokagatchi");
+        assert_eq!(working.plain_activity, "Running in the cloud");
+        assert_eq!(working.git_branch.as_deref(), Some("cursor/cloud-feed"));
+        assert!(working.pr_url.is_none());
+        assert!(working.pid.is_none());
+        assert!(working.model.is_none());
+        assert_eq!(working.started_at, "2026-12-04T21:35:00.000Z");
+        assert!(working.ended_at.is_none());
+        assert_eq!(
+            working.recent_log.last().map(|line| line.text.as_str()),
+            Some("Started a run")
+        );
+        assert!(working
+            .recent_log
+            .iter()
+            .any(|line| line.text == "Finished · 14 min"));
+        assert_eq!(working.tokens.cached_input, 42600);
+        assert_eq!(working.tokens.output, 3110);
+        assert_eq!(working.tokens.total, 76390);
+        assert_eq!(working.tokens.uncached_input, 0);
+        assert_eq!(working.tokens.new_tokens, 3110);
+        assert_eq!(working.tokens.source, TokenSource::Rollout);
+        assert_eq!(working.status, "working");
+        assert!(working.parent_id.is_none());
+        assert!(working.children.is_empty());
+        let done = by("grok:bc-done");
+        assert_eq!(done.state, AgentState::Done);
+        assert_eq!(done.bot, "Grok Build");
+        assert_eq!(done.plain_activity, "Opened a pull request");
+        assert_eq!(
+            done.pr_url.as_deref(),
+            Some("https://github.com/example/grokagatchi/pull/7")
+        );
+        assert_eq!(done.attention, Attention::Finished);
+        assert_eq!(done.started_at, "2026-12-04T21:35:50.000Z");
+        assert_eq!(done.ended_at.as_deref(), Some("2026-12-04T21:49:50.000Z"));
+        assert_eq!(
+            done.recent_log.last().map(|line| line.text.as_str()),
+            Some("Finished · 14 min")
+        );
+        assert!(done
+            .recent_log
+            .iter()
+            .any(|line| line.kind == LogKind::OpenPr && line.text.is_empty()));
+        let err = by("grok:bc-error");
+        assert_eq!(err.state, AgentState::Error);
+        assert_eq!(err.bot, "Grok Build · Runner");
+        assert_eq!(err.status, "error");
+        assert!(err.children.is_empty());
+        assert_eq!(err.attention, Attention::Error);
+        assert_eq!(err.liveness, Liveness::Inactive);
+        assert_eq!(err.plain_activity, "Run failed");
+        assert!(err
+            .recent_log
+            .iter()
+            .any(|line| line.text == "Stopped with an error"));
+        let archived = by("grok:bc-archived");
+        assert_eq!(archived.state, AgentState::Done);
+        assert_eq!(archived.plain_activity, "Archived");
+        assert_eq!(archived.attention, Attention::None);
+        let body = serde_json::to_string(&snap.agents).unwrap();
+        for leaked in [
+            "must never be copied",
+            "Do not copy",
+            "inputTokens",
+            "cacheWriteTokens",
+            KEY,
+        ] {
+            assert!(!body.contains(leaked), "{leaked} in {body}");
+        }
+        let hits = script.hits.lock().unwrap().clone();
+        assert!(hits.iter().all(|p| !p.to_lowercase().contains("post")));
+        assert!(hits.iter().any(|p| p == "/v1/agents"));
+        assert!(hits.iter().any(|p| p.ends_with("/usage")));
+        assert!(hits.iter().any(|p| p == "/v1/agents/bc-working/runs"));
+        assert!(hits.iter().all(|p| !p.contains("bc-stale/runs")));
+        assert!(hits.iter().all(|p| !p.contains("bc-archived/runs")));
+        assert!(snap.agents.iter().all(|agent| agent.id != "grok:bc-stale"));
+        let usage_hits = hits.iter().filter(|p| p.ends_with("/usage")).count();
+        let again = src.snapshot(&req());
+        assert_eq!(again.agents.len(), snap.agents.len());
+        let hits_after = script.hits.lock().unwrap().len();
+        assert_eq!(
+            hits_after,
+            hits.len(),
+            "a second poll inside 12s must not call"
+        );
+        let mut later = req();
+        later.now_ms = NOW + 20_000;
+        let _ = src.snapshot(&later);
+        let after_cache = script.hits.lock().unwrap().clone();
+        let run_calls = |paths: &[String]| paths.iter().filter(|p| p.contains("/runs")).count();
+        assert_eq!(
+            run_calls(&after_cache),
+            run_calls(&hits),
+            "an unchanged updatedAt must not refetch runs"
+        );
+        script.bump_working.store(true, Ordering::SeqCst);
+        let mut bumped = req();
+        bumped.now_ms = NOW + 40_000;
+        let _ = src.snapshot(&bumped);
+        let after_bump = script.hits.lock().unwrap().clone();
+        let working_runs = |paths: &[String]| {
+            paths
+                .iter()
+                .filter(|p| *p == "/v1/agents/bc-working/runs")
+                .count()
+        };
+        assert_eq!(
+            working_runs(&after_bump),
+            working_runs(&hits) + 1,
+            "a new updatedAt refetches that agent's runs"
+        );
+        assert!(usage_hits >= 1);
+        assert!(src.health().warning.is_none());
+    }
+
+    #[test]
+    fn rate_limit_backs_off_and_does_not_keep_the_body() {
+        let script = Arc::new(Script {
+            hits: Mutex::new(Vec::new()),
+            list_failures: AtomicUsize::new(1),
+            bump_working: std::sync::atomic::AtomicBool::new(false),
+        });
+        let src = source(script.clone());
+        let first = src.snapshot(&req());
+        assert_eq!(first.status.error.as_deref(), Some(RATE_LIMITED));
+        assert!(first.agents.is_empty());
+        let text = serde_json::to_string(&first.status).unwrap();
+        assert!(!text.contains(KEY));
+        let mid = req();
+        let mut mid = mid;
+        mid.now_ms = NOW + 1_000;
+        let _ = src.snapshot(&mid);
+        assert_eq!(
+            script.hits.lock().unwrap().len(),
+            1,
+            "still inside Retry-After"
+        );
+        let mut later = req();
+        later.now_ms = NOW + 31_000;
+        let third = src.snapshot(&later);
+        assert!(third.status.ok, "{:?}", third.status.error);
+        assert!(third.agents.iter().any(|a| a.id == "grok:bc-working"));
+    }
+
+    #[test]
+    fn status_phrases() {
+        let cases = [
+            (
+                "ACTIVE",
+                Some("CREATING"),
+                AgentState::Working,
+                "Running in the cloud",
+            ),
+            (
+                "ACTIVE",
+                Some("RUNNING"),
+                AgentState::Working,
+                "Running in the cloud",
+            ),
+            (
+                "ACTIVE",
+                Some("WAITING_FOR_BACKGROUND_WORK"),
+                AgentState::Working,
+                "Waiting on background work",
+            ),
+            ("IDLE", Some("FINISHED"), AgentState::Done, "Finished"),
+            ("IDLE", Some("ERROR"), AgentState::Error, "Run failed"),
+            ("IDLE", Some("CANCELLED"), AgentState::Done, "Cancelled"),
+            ("IDLE", Some("EXPIRED"), AgentState::Done, "Expired"),
+            ("ARCHIVED", None, AgentState::Done, "Archived"),
+        ];
+        for (agent, run, state, phrase) in cases {
+            let item = Listed {
+                id: "bc-x".into(),
+                status: agent.into(),
+                created_ms: Some(NOW - 3_600_000),
+                updated_ms: Some(NOW - 1_000),
+                latest_run_id: None,
+                repo_urls: Vec::new(),
+                name: None,
+            };
+            let run_view = run.map(|status| RunView {
+                id: "run".into(),
+                status: status.into(),
+                created_ms: None,
+                updated_ms: Some(NOW - 1_000),
+                duration_ms: None,
+                branch: None,
+                pr_url: None,
+                repo_url: None,
+            });
+            let mapped = map_one(&item, run_view.as_ref(), &[], None, &req()).unwrap();
+            assert_eq!(mapped.state, state, "{agent} {run:?}");
+            assert_eq!(mapped.status, state.as_status(), "{agent} {run:?}");
+            assert_eq!(mapped.plain_activity, phrase, "{agent} {run:?}");
+            assert!(mapped.children.is_empty(), "{agent} {run:?}");
+            assert_ne!(mapped.attention, Attention::NeedsYou);
+        }
+    }
+
+    #[test]
+    fn safe_name_is_its_own_tile() {
+        let run = RunView {
+            id: "run".into(),
+            status: "RUNNING".into(),
+            created_ms: None,
+            updated_ms: Some(NOW - 1_000),
+            duration_ms: None,
+            branch: None,
+            pr_url: None,
+            repo_url: None,
+        };
+        let named = Listed {
+            id: "bc-x".into(),
+            status: "ACTIVE".into(),
+            created_ms: Some(NOW - 3_600_000),
+            updated_ms: Some(NOW - 1_000),
+            latest_run_id: None,
+            repo_urls: Vec::new(),
+            name: Some("Sidebar".into()),
+        };
+        let tile = map_one(&named, Some(&run), &[], None, &req()).unwrap();
+        assert_eq!(tile.bot, "Grok Build · Sidebar");
+        assert!(tile.parent_id.is_none());
+        assert!(tile.children.is_empty());
+        let hidden = Listed {
+            name: Some("Do not copy this name".into()),
+            repo_urls: vec!["https://github.com/example/grokagatchi".into()],
+            ..named
+        };
+        let dropped = map_one(&hidden, Some(&run), &[], None, &req()).unwrap();
+        assert_eq!(dropped.bot, "grokagatchi");
+        assert!(!dropped.plain_activity.contains("Do not copy"));
+    }
+
+    #[test]
+    fn usage_leaves_uncached_unset() {
+        let v = serde_json::from_str::<Value>(&fixture("usage-working.json")).unwrap();
+        let tokens = usage_tokens(&v).unwrap();
+        assert_eq!(tokens.cached_input, 42600);
+        assert_eq!(tokens.uncached_input, 0);
+        assert_eq!(tokens.output, 3110);
+        assert_eq!(tokens.new_tokens, 3110);
+        assert_eq!(tokens.total, 76390);
+        assert_eq!(
+            json_u64(v.get("totalUsage").unwrap(), "inputTokens"),
+            Some(12480)
+        );
+    }
+}

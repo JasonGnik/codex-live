@@ -1,12 +1,19 @@
 use crate::naming::BotMap;
 use crate::source::claude::ClaudeSource;
+use crate::source::cloud_http::UreqGet;
 use crate::source::codex::CodexSource;
+use crate::source::codex_cloud::CodexCloudSource;
 use crate::source::gemini::GeminiSource;
 use crate::source::grok::GrokSource;
+use crate::source::grok_cloud::GrokCloudSource;
 use crate::source::{SessionSource, SnapshotRequest};
 use clap::Parser;
+use std::fmt;
+use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::str::FromStr;
+use std::sync::Arc;
 
 fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
@@ -93,6 +100,35 @@ pub struct Config {
     /// Pin "now" (epoch ms) for reproducible output against fixtures.
     #[arg(long, env = "NOW_MS")]
     pub now_ms: Option<i64>,
+    /// Grok Dashboard user API key for Cloud Agents. Not an xAI model key.
+    /// Empty skips that source. The environment variable wins over the file.
+    #[arg(long, env = "GROK_DASHBOARD_API_KEY")]
+    pub grok_dashboard_api_key: Option<SecretString>,
+    /// One-line key file, used only when `GROK_DASHBOARD_API_KEY` is unset.
+    #[arg(long, env = "GROK_DASHBOARD_API_KEY_FILE")]
+    pub grok_dashboard_api_key_file: Option<PathBuf>,
+    /// Cloud Agents API origin. Tests point this at a local fixture server.
+    #[arg(
+        long,
+        env = "GROK_DASHBOARD_API_BASE",
+        default_value = "https://api.cursor.com"
+    )]
+    pub grok_dashboard_api_base: String,
+    /// List poll for Grok Build cloud. Default is 15 seconds.
+    #[arg(long, env = "GROK_CLOUD_POLL_SECS", default_value_t = 15)]
+    pub grok_cloud_poll_secs: u64,
+    /// How often to call `GET /v1/agents/{id}/usage`. Not on every list poll.
+    #[arg(long, env = "GROK_CLOUD_USAGE_SECS", default_value_t = 300)]
+    pub grok_cloud_usage_secs: u64,
+    /// `auto` runs `codex cloud list` when the CLI is there. `off` skips it.
+    #[arg(long, env = "CODEX_CLOUD", default_value = "auto")]
+    pub codex_cloud: String,
+    /// Executable for `codex cloud list --json`.
+    #[arg(long, env = "CODEX_CLOUD_BIN", default_value = "codex")]
+    pub codex_cloud_bin: PathBuf,
+    /// List poll for Codex cloud. Default sits inside the 15–30s window.
+    #[arg(long, env = "CODEX_CLOUD_POLL_SECS", default_value_t = 20)]
+    pub codex_cloud_poll_secs: u64,
     /// Print one /summary JSON document to stdout and exit.
     #[arg(long)]
     pub once: bool,
@@ -136,7 +172,35 @@ impl Config {
                 proc_root: proc,
                 bots,
             }),
+            Box::new(GrokCloudSource::new(
+                self.grok_key(),
+                self.grok_dashboard_api_base.clone(),
+                secs_to_ms(self.grok_cloud_poll_secs),
+                secs_to_ms(self.grok_cloud_usage_secs),
+                Arc::new(UreqGet::new()),
+            )),
+            Box::new(CodexCloudSource::with_process(
+                codex_cloud_enabled(&self.codex_cloud),
+                self.codex_cloud_bin.clone(),
+                secs_to_ms(self.codex_cloud_poll_secs),
+            )),
         ]
+    }
+
+    /// Flag or env, else the optional file. An empty value is the same as unset.
+    pub fn grok_key(&self) -> Option<String> {
+        resolve_secret(
+            self.grok_dashboard_api_key.as_ref().map(|s| s.0.as_str()),
+            self.grok_dashboard_api_key_file
+                .as_deref()
+                .and_then(|path| {
+                    let text = fs::read_to_string(path).ok()?;
+                    if text.len() > 4096 {
+                        return None;
+                    }
+                    Some(text)
+                }),
+        )
     }
 
     pub fn codex_source(&self, bots: BotMap) -> CodexSource {
@@ -168,5 +232,80 @@ impl Config {
             idle_after_secs: o.idle_secs.unwrap_or(self.idle_secs).max(0),
             subagent_live_ms: self.subagent_live_secs.max(0) * 1000,
         }
+    }
+}
+
+/// A key that debug output will not print.
+#[derive(Clone)]
+pub struct SecretString(pub String);
+
+impl fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretString([redacted])")
+    }
+}
+
+impl FromStr for SecretString {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(SecretString(s.to_string()))
+    }
+}
+
+/// `flag` (env or CLI) wins. Otherwise the first non-empty line of `file_text`.
+pub fn resolve_secret(flag: Option<&str>, file_text: Option<String>) -> Option<String> {
+    let from_flag = flag.map(str::trim).filter(|s| !s.is_empty());
+    if from_flag.is_some() {
+        return from_flag.map(str::to_string);
+    }
+    file_text.and_then(|text| {
+        text.lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_string)
+    })
+}
+
+pub fn codex_cloud_enabled(mode: &str) -> bool {
+    !matches!(
+        mode.trim().to_ascii_lowercase().as_str(),
+        "off" | "0" | "false" | "no"
+    )
+}
+
+fn secs_to_ms(secs: u64) -> i64 {
+    i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_debug_hides_the_value() {
+        let shown = format!("{:?}", SecretString("super-secret-value".into()));
+        assert!(!shown.contains("super-secret-value"));
+    }
+
+    #[test]
+    fn env_key_wins_over_the_file() {
+        assert_eq!(
+            resolve_secret(Some("from-env"), Some("from-file\n".into())).as_deref(),
+            Some("from-env")
+        );
+        assert_eq!(
+            resolve_secret(Some("  "), Some("from-file\n".into())).as_deref(),
+            Some("from-file")
+        );
+        assert_eq!(resolve_secret(None, None), None);
+    }
+
+    #[test]
+    fn codex_cloud_off_switch() {
+        assert!(codex_cloud_enabled("auto"));
+        assert!(codex_cloud_enabled("on"));
+        assert!(!codex_cloud_enabled("off"));
+        assert!(!codex_cloud_enabled("false"));
     }
 }

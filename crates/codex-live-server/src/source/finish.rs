@@ -6,7 +6,7 @@ use crate::naming::BotMap;
 use crate::phrase::{describe, Observation};
 use crate::state::{current_activity, derive_state, LastEvent, StateInput};
 use crate::time::iso_from_ms;
-use codex_live_types::{Agent, Liveness, LogEntry, Provider, Tokens};
+use codex_live_types::{Agent, Liveness, LogEntry, Provider, SessionOrigin, Tokens};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -163,6 +163,7 @@ fn to_agent(
         id: row.id,
         parent_id,
         provider,
+        source: SessionOrigin::Cli,
         color: names.color,
         server: None,
         bot: names.bot,
@@ -189,6 +190,7 @@ fn to_agent(
         worktree: names.worktree,
         reasoning_effort: None,
         git_branch: row.git_branch,
+        pr_url: None,
         agent_path: None,
         depth,
         children: kids,

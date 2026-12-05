@@ -85,6 +85,7 @@ impl SessionSource for ClaudeSource {
                 .collect(),
             status: SourceStatus {
                 provider: Provider::Claude,
+                source: codex_live_types::SessionOrigin::Cli,
                 ok: true,
                 process_scan: proc_ok,
                 error: None,
@@ -100,6 +101,7 @@ impl SessionSource for ClaudeSource {
             store_readable: dir.is_dir(),
             sessions_dir: dir.is_dir(),
             process_scan: self.proc_root.as_deref().is_some_and(procfs::proc_readable),
+            warning: None,
         }
     }
 }

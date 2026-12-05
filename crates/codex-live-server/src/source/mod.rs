@@ -11,6 +11,12 @@
 //! | `claude` | Claude Code | `$CLAUDE_DIR/projects/**/*.jsonl` (`~/.claude`) |
 //! | `gemini` | Gemini CLI | `$GEMINI_DIR/tmp/**/chats/session-*.jsonl` (`~/.gemini`) |
 //! | `grok` | Grok Build | `$GROK_HOME/sessions/<cwd>/<id>/{summary,usage,updates}.json` (`~/.grok`) |
+//! | `grok_cloud` | Grok Build cloud | `GET https://api.cursor.com/v1/agents` when `GROK_DASHBOARD_API_KEY` is set |
+//! | `codex_cloud` | Codex cloud | `codex cloud list --json` |
+//!
+//! Cloud adapters sit at this edge. They emit the same [`Agent`] with `source = cloud`.
+//! The popup only renders the merged snapshot. These adapters are GET-only: they never
+//! start, steer, follow up, cancel, or apply a cloud agent.
 //!
 //! Credential files (`auth.json`, `.credentials.json`, oauth tokens, settings that hold keys)
 //! are never opened. Rate-limit rows are emitted only when the tool records a window. Codex
@@ -18,13 +24,16 @@
 //! a usage-limit window in the session files above, so they contribute token counts only.
 
 pub mod claude;
+pub mod cloud_http;
 pub mod codex;
+pub mod codex_cloud;
 mod finish;
 pub mod gemini;
 pub mod grok;
+pub mod grok_cloud;
 mod read;
 
-use codex_live_types::{Agent, ProcessInfo, Provider, RateLimits, SourceStatus};
+use codex_live_types::{Agent, ProcessInfo, Provider, RateLimits, SessionOrigin, SourceStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SnapshotRequest {
@@ -51,13 +60,16 @@ pub struct SourceSnapshot {
     pub status: SourceStatus,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceHealth {
     /// The provider's directory exists. Absent providers are not errors.
+    /// Cloud sources stay false so a missing CLI does not fail `/health`.
     pub present: bool,
     pub store_readable: bool,
     pub sessions_dir: bool,
     pub process_scan: bool,
+    /// Non-secret cloud problem, surfaced on `/health` after the first poll.
+    pub warning: Option<String>,
 }
 
 pub trait SessionSource: Send + Sync {
@@ -76,6 +88,7 @@ pub(crate) fn absent(provider: Provider) -> SourceSnapshot {
         processes: Vec::new(),
         status: SourceStatus {
             provider,
+            source: SessionOrigin::Cli,
             ok: true,
             process_scan: false,
             error: None,

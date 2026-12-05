@@ -20,6 +20,24 @@ pub enum Provider {
     Grok,
 }
 
+/// Where the session was observed. Local files are `cli`. A cloud API or
+/// `codex cloud` task is `cloud`. Absent on the wire means `cli`.
+///
+/// Liveness for `cloud` comes from that source. The 120s local window does not apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionOrigin {
+    #[default]
+    Cli,
+    Cloud,
+}
+
+impl SessionOrigin {
+    pub fn is_cli(origin: &Self) -> bool {
+        *origin == Self::Cli
+    }
+}
+
 /// What the pet should call out for this agent. `none` is quiet.
 ///
 /// `finished`, `error`, and `needs_you` are the only values that raise an alert.
@@ -142,7 +160,9 @@ pub struct LogEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TokenSource {
-    /// Breakdown from the newest rollout `token_count` event.
+    /// Breakdown from the newest rollout `token_count` event, or from a cloud
+    /// usage payload mapped onto the same split (cached, output, total).
+    /// `uncached_input` stays 0 when the API has not separated fresh input from cache.
     Rollout,
     /// Only the DB `tokens_used` total was available; breakdown fields are 0.
     DbTotal,
@@ -190,6 +210,10 @@ pub struct Agent {
     /// Parent agent id; null for top-level sessions.
     pub parent_id: Option<String>,
     pub provider: Provider,
+    /// `cli` for a local session, `cloud` for Grok Build cloud or Codex cloud.
+    /// Omitted on the wire when `cli`, so older snapshots still parse.
+    #[serde(default, skip_serializing_if = "SessionOrigin::is_cli")]
+    pub source: SessionOrigin,
     /// Hex color from the user's folder map, when they set one. Defaults have no color.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -232,6 +256,9 @@ pub struct Agent {
     pub worktree: Option<String>,
     pub reasoning_effort: Option<String>,
     pub git_branch: Option<String>,
+    /// Pull request URL from a cloud run. Local sessions leave this unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
     pub agent_path: Option<String>,
     pub depth: u32,
     pub children: Vec<String>,
@@ -306,6 +333,10 @@ pub struct ProcessInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SourceStatus {
     pub provider: Provider,
+    /// `cloud` when this row is the cloud API or CLI, not the local session files.
+    /// Omitted on the wire for local sources.
+    #[serde(default, skip_serializing_if = "SessionOrigin::is_cli")]
+    pub source: SessionOrigin,
     pub ok: bool,
     /// False off Linux or when /proc is unreadable; liveness then falls back to recent activity.
     pub process_scan: bool,
@@ -365,6 +396,11 @@ pub struct Health {
     pub process_scan: bool,
     pub now_ms: i64,
     pub version: String,
+    /// Non-secret cloud-source problems (CLI missing, not logged in, key rejected).
+    /// Empty when every configured cloud source is quiet. Omitted on the wire then,
+    /// so a feed with no cloud key keeps the previous health shape.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 pub mod active;
