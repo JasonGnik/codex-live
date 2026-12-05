@@ -86,7 +86,8 @@ pub fn step_from_stream(sse: &str) -> Option<String> {
     let mut event = String::new();
     let mut data = String::new();
     let mut latest = None;
-    for line in sse.split(['\n', '\r']) {
+    for raw in sse.split('\n') {
+        let line = raw.trim_end_matches('\r');
         if line.is_empty() {
             if event == "tool_call" {
                 if let Some(label) = step_from_tool_json(data.trim()) {
@@ -539,6 +540,10 @@ mod tests {
         );
         let step = step_from_stream(sse).unwrap();
         assert_eq!(step, "Editing src/app.ts");
+        assert_eq!(
+            step_from_stream(&sse.replace('\n', "\r\n")).as_deref(),
+            Some("Editing src/app.ts")
+        );
         assert!(!step.contains(LEAK));
         assert!(!step.contains("--exact"));
         let only_test = step_from_stream(
