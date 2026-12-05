@@ -49,7 +49,14 @@ export interface Limit {
 const byStart = (a: Agent, b: Agent) => a.started_at.localeCompare(b.started_at) || a.id.localeCompare(b.id);
 
 export function childrenOf(s: Summary, id: string): Agent[] {
-  return s.agents.filter((a) => a.parent_id === id).sort(byStart);
+  return s.agents
+    .filter((a) => a.parent_id === id)
+    .sort((a, b) => {
+      const aw = a.state === "working" || a.state === "thinking" ? 0 : 1;
+      const bw = b.state === "working" || b.state === "thinking" ? 0 : 1;
+      if (aw !== bw) return aw - bw;
+      return byStart(a, b);
+    });
 }
 
 /**
@@ -67,12 +74,14 @@ export function bots(s: Summary): BotView[] {
   const tops = s.agents.filter((a) => !a.parent_id || !ids.has(a.parent_id));
   const groups = new Map<string, Agent[]>();
   for (const a of tops) {
-    const key = `${a.provider}\0${a.bot}`;
-    groups.set(key, [...(groups.get(key) ?? []), a]);
+    groups.set(a.bot, [...(groups.get(a.bot) ?? []), a]);
   }
   const out: BotView[] = [];
   for (const sessions of groups.values()) {
-    const lead = sessions.find((a) => a.liveness === "live") ?? sessions[0];
+    const lead =
+      sessions.find((a) => a.liveness === "live") ??
+      sessions.find((a) => a.state === "working" || a.state === "thinking") ??
+      sessions[0];
     const base = spriteFor(lead.bot);
     const sprite = lead.color ? { ...base, color: lead.color } : base;
     out.push({

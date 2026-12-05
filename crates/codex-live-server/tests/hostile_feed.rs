@@ -179,6 +179,7 @@ con.commit()
             idle_after_secs: 120,
             subagent_live_ms: 120_000,
         },
+        &BotMap::defaults(),
     );
     let json = serde_json::to_string(&summary).unwrap();
     assert!(

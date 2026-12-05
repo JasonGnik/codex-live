@@ -614,6 +614,22 @@ impl GrokCloudSource {
                         if let Ok(value) = serde_json::from_str::<Value>(&body) {
                             state.points = cloud_activity::commit_points(&value);
                         }
+                        if state.points.is_empty() {
+                            if let Some(pull) = repo.pull_commits_url(&self.github_base) {
+                                if let cloud_http::GetResponse {
+                                    status: 200,
+                                    body,
+                                    ..
+                                } = self.github.get(&pull, self.github_token.as_deref())
+                                {
+                                    if let Ok(value) = serde_json::from_str::<Value>(&body) {
+                                        state.points = cloud_activity::commit_points(&value);
+                                    }
+                                    used += 1;
+                                }
+                            }
+                        }
+                        clear_sweeps_for_branch(sweeps, listed, lists, details, &key, now);
                         used += 1;
                     }
                     _ => {
@@ -676,7 +692,7 @@ impl GrokCloudSource {
                 continue;
             }
             for run in history_for(row, lists, details) {
-                if run.id.is_empty() || terminal_subjects_locked(subjects, sweeps, &run.id) {
+                if run.id.is_empty() || terminal_subjects_locked(subjects, sweeps, &run.id, now) {
                     continue;
                 }
                 let Some(repo) = cloud_activity::repo_branch(
@@ -902,7 +918,7 @@ fn pick_branch_github_pass(ctx: &BranchPick<'_>, live_only: bool) -> Option<Repo
             if live_only != live {
                 continue;
             }
-            if !live && terminal_subjects_locked(subjects, sweeps, &run.id) {
+            if !live && terminal_subjects_locked(subjects, sweeps, &run.id, now) {
                 continue;
             }
             let Some(repo) = cloud_activity::repo_branch(
@@ -1021,8 +1037,9 @@ fn map_one(
         source: SessionOrigin::Cloud,
         color: None,
         server: None,
-        bot: cloud_bot(item.name.as_deref(), repo),
-        nickname: None,
+        bot: repo.clone().unwrap_or_else(|| "grokagatchi".to_string()),
+        nickname: cloud_task_title(item.name.as_deref(), goal.as_deref()),
+        worktree: repo,
         state,
         status: state.as_status().to_string(),
         current_activity: phrase.clone(),
@@ -1037,7 +1054,6 @@ fn map_one(
         liveness,
         pid: None,
         cwd: String::new(),
-        worktree: None,
         reasoning_effort: None,
         git_branch: run.and_then(|r| r.branch.clone()),
         pr_url: run.and_then(|r| r.pr_url.clone()),
@@ -1135,6 +1151,15 @@ fn cloud_bot(name: Option<&str>, repo: Option<String>) -> String {
     repo.unwrap_or_else(|| "Grok Build".to_string())
 }
 
+fn cloud_task_title(name: Option<&str>, goal: Option<&str>) -> Option<String> {
+    if let Some(name) = name.map(str::trim).filter(|n| safe_label(n)) {
+        return Some(name.to_string());
+    }
+    goal.map(str::trim)
+        .filter(|g| !g.is_empty())
+        .map(str::to_string)
+}
+
 fn safe_label(name: &str) -> bool {
     let t = name.trim();
     if t.is_empty() || t.chars().count() > 40 || t.contains('\n') || t.contains('\r') {
@@ -1170,23 +1195,7 @@ fn parse_run(v: &Value) -> Option<RunView> {
     if !id.is_empty() && !safe_id(&id) {
         return None;
     }
-    let mut branch = None;
-    let mut pr_url = None;
-    let mut repo_url = None;
-    if let Some(branches) = v.pointer("/git/branches").and_then(|b| b.as_array()) {
-        for b in branches {
-            if branch.is_none() {
-                branch = text_of(b, "branch").filter(|s| !s.is_empty());
-            }
-            if pr_url.is_none() {
-                pr_url = text_field(b, &["prUrl", "pr_url"])
-                    .filter(|s| s.starts_with("https://") || s.starts_with("http://"));
-            }
-            if repo_url.is_none() {
-                repo_url = text_field(b, &["repoUrl", "repo_url"]);
-            }
-        }
-    }
+    let (branch, pr_url, repo_url) = best_git_branch(v);
     Some(RunView {
         id,
         status: v
@@ -1254,12 +1263,75 @@ fn run_log(
     lines
 }
 
+const SUBJECT_SWEEP_LOCK_MS: i64 = 15 * 60_000;
+
 fn terminal_subjects_locked(
     subjects: &HashMap<String, Vec<String>>,
     sweeps: &HashMap<String, i64>,
     run_id: &str,
+    now: i64,
 ) -> bool {
-    subjects.get(run_id).is_some_and(|rows| !rows.is_empty()) || sweeps.contains_key(run_id)
+    if subjects.get(run_id).is_some_and(|rows| !rows.is_empty()) {
+        return true;
+    }
+    sweeps.get(run_id).is_some_and(|at| now.saturating_sub(*at) < SUBJECT_SWEEP_LOCK_MS)
+}
+
+fn best_git_branch(v: &Value) -> (Option<String>, Option<String>, Option<String>) {
+    let Some(branches) = v.pointer("/git/branches").and_then(|b| b.as_array()) else {
+        return (None, None, None);
+    };
+    let mut branch = None;
+    let mut pr_url = None;
+    let mut repo_url = None;
+    let mut with_pr = None;
+    for entry in branches {
+        let br = text_of(entry, "branch").filter(|s| !s.is_empty());
+        let pr = text_field(entry, &["prUrl", "pr_url"])
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"));
+        let repo = text_field(entry, &["repoUrl", "repo_url"]);
+        if branch.is_none() {
+            branch = br.clone();
+            pr_url = pr.clone();
+            repo_url = repo.clone();
+        }
+        if pr.is_some() && br.is_some() {
+            with_pr = Some((br, pr, repo));
+        }
+    }
+    if let Some(triple) = with_pr {
+        return triple;
+    }
+    (branch, pr_url, repo_url)
+}
+
+fn clear_sweeps_for_branch(
+    sweeps: &mut HashMap<String, i64>,
+    listed: &[Listed],
+    lists: &HashMap<String, (i64, Vec<RunView>)>,
+    details: &HashMap<String, RunView>,
+    want: &str,
+    now: i64,
+) {
+    for row in listed {
+        if !wants_run_history(row, now) {
+            continue;
+        }
+        for run in history_for(row, lists, details) {
+            let Some(repo) = cloud_activity::repo_branch(
+                run.repo_url
+                    .as_deref()
+                    .or_else(|| row.repo_urls.first().map(String::as_str)),
+                run.branch.as_deref(),
+                run.pr_url.as_deref(),
+            ) else {
+                continue;
+            };
+            if repo.key() == want {
+                sweeps.remove(&run.id);
+            }
+        }
+    }
 }
 
 fn run_is_live(run: &RunView) -> bool {
@@ -1511,12 +1583,12 @@ mod tests {
     fn empty_terminal_subjects_stay_unlocked_until_swept() {
         let subjects = HashMap::new();
         let mut sweeps = HashMap::new();
-        assert!(!terminal_subjects_locked(&subjects, &sweeps, "run"));
+        assert!(!terminal_subjects_locked(&subjects, &sweeps, "run", NOW));
         sweeps.insert("run".into(), NOW);
-        assert!(terminal_subjects_locked(&subjects, &sweeps, "run"));
+        assert!(terminal_subjects_locked(&subjects, &sweeps, "run", NOW));
         let mut subjects = HashMap::new();
         subjects.insert("run".into(), vec!["Reduce every shell command".into()]);
-        assert!(terminal_subjects_locked(&subjects, &HashMap::new(), "run"));
+        assert!(terminal_subjects_locked(&subjects, &HashMap::new(), "run", NOW));
     }
 
     #[test]
@@ -1568,7 +1640,7 @@ mod tests {
         assert_eq!(live_row.text, "src/app.ts");
         assert!(working.recent_log.iter().any(|line| {
             line.kind == LogKind::Finish
-                && line.text.starts_with("Finished · No changes pushed · Finished in 14 min")
+                && line.text.starts_with("Finished · no code changes · Finished in 14 min")
         }));
         assert_eq!(working.tokens.cached_input, 42600);
         assert_eq!(working.tokens.output, 3110);
@@ -1581,7 +1653,7 @@ mod tests {
         assert!(working.children.is_empty());
         let done = by("grok:bc-done");
         assert_eq!(done.state, AgentState::Done);
-        assert_eq!(done.bot, "Grok Build");
+        assert_eq!(done.bot, "grokagatchi");
         assert_eq!(done.plain_activity, "Opened a pull request");
         assert_eq!(
             done.pr_url.as_deref(),
@@ -1603,7 +1675,8 @@ mod tests {
         );
         let err = by("grok:bc-error");
         assert_eq!(err.state, AgentState::Error);
-        assert_eq!(err.bot, "Grok Build · Runner");
+        assert_eq!(err.bot, "grokagatchi");
+        assert_eq!(err.nickname.as_deref(), Some("Runner"));
         assert_eq!(err.status, "error");
         assert!(err.children.is_empty());
         assert_eq!(err.attention, Attention::Error);
@@ -1829,7 +1902,8 @@ mod tests {
             &req(),
         )
         .unwrap();
-        assert_eq!(tile.bot, "Grok Build · Sidebar");
+        assert_eq!(tile.bot, "grokagatchi");
+        assert_eq!(tile.nickname.as_deref(), Some("Sidebar"));
         assert!(tile.parent_id.is_none());
         assert!(tile.children.is_empty());
         let hidden = Listed {
@@ -2070,7 +2144,7 @@ mod tests {
         assert!(
             feed.recent_log.iter().any(|line| {
                 line.kind == LogKind::Finish
-                    && line.text.starts_with("Finished · No changes pushed")
+                    && line.text.starts_with("Finished · no code changes")
             }),
             "feed branch had no commits in the window"
         );

@@ -12,6 +12,7 @@
 //! snapshot. A single task rebuilds that snapshot; every stream observes it.
 
 use crate::config::{Config, Overrides};
+use crate::naming::BotMap;
 use crate::events::{ChangeTracker, FeedEvent};
 use crate::host::{self, EVENTS_CONNECTIONS};
 use crate::source::SessionSource;
@@ -56,7 +57,8 @@ impl AppState {
         let state = self.clone();
         tokio::task::spawn_blocking(move || {
             let req = state.config.request(o);
-            let summary = build_summary(&state.sources, &req);
+            let bots = BotMap::load(&state.config.bots_path);
+            let summary = build_summary(&state.sources, &req, &bots);
             if o.active == Some(true) {
                 let window = o.active_secs.unwrap_or(state.config.active_secs).max(0) * 1000;
                 restrict_active(summary, req.now_ms, window)

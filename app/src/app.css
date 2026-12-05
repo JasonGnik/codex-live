@@ -172,7 +172,7 @@ body[data-surface="screen"] .sohint { display: block; }
 }
 .c-mark.ask { background: #ff2e88; }
 .c-mark.err { background: #ff3b3b; }
-.cap, .cap.on { font-family: "Press Start 2P", monospace; font-size: 8px; letter-spacing: 0; }
+.cap, .cap.on { font-family: "Press Start 2P", monospace; font-size: 6px; letter-spacing: 0; }
 body[data-back="off"] .btn.back { opacity: 0.35; }
 .hit[disabled] { pointer-events: none; }
 .sohint { display: none; position: absolute; left: 12px; bottom: 5px; font: 16px/16px "VT323", monospace; color: #a9b1c2; }
@@ -609,11 +609,15 @@ textarea:focus { outline: 1px solid var(--soft); }
 #app.v .wake { position: absolute; left: 3px; right: 3px; bottom: 44px; text-align: center; color: var(--soft); font-size: 16px; }
 #app.v .vsl { display: flex; justify-content: space-between; align-items: center; height: 12px; margin-top: 2px; padding: 0 2px; font: 8px/8px "Press Start 2P", monospace; color: var(--soft); }
 #app.v .vsl em { font: 16px/15px "VT323", monospace; }
-#app.v .vtiles { display: flex; gap: 4px; margin-top: 2px; }
-#app.v .sizes { display: flex; gap: 4px; margin-top: 2px; }
-#app.v .sizes.sel { outline: 1px dashed #ffe14a; outline-offset: 1px; }
-#app.v .sz { flex: 1; height: 18px; box-shadow: inset 0 0 0 1px #2c3240; color: var(--soft); font-size: 16px; background: transparent; }
-#app.v .sz.hot { box-shadow: inset 0 0 0 2px #ffe14a; color: var(--txt); }
+#app.v.settings { position: relative; min-height: 0; }
+#app.v.settings .set-body {
+  position: absolute; left: 3px; right: 3px; top: 23px; bottom: 41px;
+  display: flex; flex-direction: column; gap: 2px; overflow: hidden;
+}
+#app.v.settings .vcrs { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+#app.v.settings .set-actions { flex: none; margin-top: 2px; }
+#app.v.settings .set-pg { color: #ffe14a; font-size: 16px; font-family: "VT323", monospace; }
+#app.v .vtiles { display: flex; gap: 4px; margin-top: 2px; flex: none; }
 #app.v .soon { position: absolute; left: 8px; right: 8px; top: 28px; bottom: 28px; display: flex; align-items: center; justify-content: center; text-align: center; }
 #app.v .soon .t1 { font-size: 18px; line-height: 20px; white-space: normal; }
 #app.v .vtile { flex: 1; height: 28px; display: flex; align-items: center; justify-content: center; gap: 4px; box-shadow: inset 0 0 0 1px #2c3240; color: var(--soft); font-size: 16px; }

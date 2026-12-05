@@ -15,11 +15,14 @@ struct BotStyle {
 
 const BOT_NAMES: &[(&str, &str)] = &[
     ("career-agent", "Career Agent"),
+    ("redwood-rag", "Redwood RAG"),
     ("redwood-rag-work", "Redwood RAG"),
     ("dyson-swarm", "Dyson Swarm"),
     ("music-makers", "Music Makers"),
     ("smb-outreach", "SMB Outreach"),
     ("kardashev-clock", "Kardashev Clock"),
+    ("grokagatchi", "Grokagatchi"),
+    ("codex-live", "Grokagatchi"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +124,35 @@ impl BotMap {
             color: None,
         }
     }
+
+    /// Repo short name (folder) -> display bot title for cloud grouping.
+    pub fn bot_for_repo_slug(&self, slug: &str) -> String {
+        let slug = slug.trim().trim_end_matches(".git");
+        if slug.is_empty() {
+            return "Unknown".into();
+        }
+        if let Some(style) = self.folders.get(slug) {
+            return style.name.clone();
+        }
+        if let Some(base) = slug.strip_suffix("-work") {
+            return self.bot_for_repo_slug(base);
+        }
+        title_case_slug(slug)
+    }
+}
+
+fn title_case_slug(slug: &str) -> String {
+    slug.split(['-', '_'])
+        .filter(|p| !p.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                None => String::new(),
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn slash(path: &str) -> String {
@@ -179,6 +211,14 @@ mod tests {
             name("/workspace/kc-repo/wt-x"),
             ("kc-repo".into(), Some("wt-x".into()))
         );
+    }
+
+    #[test]
+    fn repo_slug_maps_grokagatchi_and_title_case() {
+        let map = BotMap::defaults();
+        assert_eq!(map.bot_for_repo_slug("grokagatchi"), "Grokagatchi");
+        assert_eq!(map.bot_for_repo_slug("codex-live"), "Grokagatchi");
+        assert_eq!(map.bot_for_repo_slug("my-bot"), "My Bot");
     }
 
     #[test]

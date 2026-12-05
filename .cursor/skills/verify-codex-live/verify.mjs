@@ -1803,6 +1803,11 @@ async function selectCharacter(page) {
 
 async function checkDevicePickers(ctx) {
   await openSettings(ctx.page);
+  const setBody = await ctx.page.locator(".set-body").boundingBox();
+  const foot = await ctx.page.locator(".v-ft").boundingBox();
+  if (!setBody || !foot) throw new Error("settings layout boxes missing");
+  if (setBody.bottom > foot.top + 0.5) throw new Error(`settings overlaps footer ${setBody.bottom} > ${foot.top}`);
+  await ctx.page.locator("#device").screenshot({ path: "/opt/cursor/artifacts/settings-100.png" });
   await selectCharacter(ctx.page);
   const bot = (await ctx.page.locator(".vcr.sel .vcb").innerText()).trim();
   const paint = await ctx.page.locator(".vcr.sel").evaluate((el) => {
@@ -1852,13 +1857,10 @@ async function checkDeviceFriends(ctx) {
   if (dots !== 4) throw new Error(`${dots} page dots`);
   await gotoPage(ctx.page, "FRIENDS");
   const text = await ctx.page.locator(".lcd").innerText();
-  if (!text.includes("Friends is locked")) throw new Error(text);
-  if (!text.includes("Connect GitHub")) throw new Error(text);
-  await ctx.page.locator("button", { hasText: "Go to Connect GitHub" }).click();
-  await ctx.page.locator(".v-t", { hasText: "SETTINGS" }).waitFor({ timeout: 15000 });
-  if (!(await ctx.page.locator(".ghb.sel").count())) throw new Error("GitHub row was not selected");
+  if (!text.includes("Friends are coming soon")) throw new Error(text);
+  if (text.includes("Connect GitHub")) throw new Error(text);
   await ctx.page.locator(".hit[data-act=page]").click();
-  return "Friends stays locked until GitHub is connected";
+  return "Friends shows one coming-soon line";
 }
 
 async function checkDeviceOmit(ctx) {
@@ -1994,7 +1996,7 @@ async function checkDeviceLabels(ctx) {
     const at100 = await labelFit(ctx.page);
     if (at100.map((row) => row.text).join("|") !== "BACK|HOME|NEXT") throw new Error(JSON.stringify(at100));
     for (const row of at100) {
-      if (row.size < 8 || !row.family.toLowerCase().includes("press start")) throw new Error(JSON.stringify(row));
+      if (row.size < 6 || !row.family.toLowerCase().includes("press start")) throw new Error(JSON.stringify(row));
       if (!row.insideCircle || !row.insideEgg) throw new Error(`clipped ${JSON.stringify(row)}`);
     }
     await ctx.page.locator("#device").screenshot({ path: "/opt/cursor/artifacts/egg-100.png" });
@@ -2062,8 +2064,8 @@ async function checkWidgetResize(ctx) {
     await ctx.page.mouse.down();
     await ctx.page.mouse.move(gripMin.x + 8 - 700, gripMin.y + 8 - 700);
     await ctx.page.mouse.up();
-    await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400 && !win.screen);
-    return `scale ${kept.scale} keeps ${kept.width}×${kept.height}; drag stops at ${capped.scale} and at 1`;
+    await waitWindow(ctx.instance, (win) => win.scale === 0.7 && win.width === 280 && !win.screen);
+    return `scale ${kept.scale} keeps ${kept.width}×${kept.height}; drag stops at ${capped.scale} and at 0.7`;
   } finally {
     await resetWindow(ctx);
   }
@@ -2088,9 +2090,9 @@ async function checkWidgetShrink(ctx) {
     await ctx.page.locator(".grip.se").waitFor({ timeout: 15000 });
     await ctx.page.setViewportSize({ width: 1200, height: 1400 });
     await dragGrip(ctx.page, -80, -80);
-    const smaller = await waitWindow(ctx.instance, (win) => win.scale < 1.5 && win.scale >= 1 && !win.screen);
-    await dragGrip(ctx.page, -800, -800);
-    await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400 && !win.screen);
+    const smaller = await waitWindow(ctx.instance, (win) => win.scale < 1.5 && win.scale >= 0.7 && !win.screen);
+    await dragGrip(ctx.page, -900, -900);
+    await waitWindow(ctx.instance, (win) => win.scale === 0.7 && win.width === 280 && !win.screen);
     const lcd = await ctx.page.locator(".lcd").boundingBox();
     await ctx.page.mouse.dblclick(lcd.x + 8, lcd.y + 6);
     await ctx.page.waitForFunction(() => document.body.dataset.surface === "screen");
@@ -2098,10 +2100,10 @@ async function checkWidgetShrink(ctx) {
     await ctx.page.reload({ waitUntil: "domcontentloaded" });
     await ctx.page.locator(".grip.se").waitFor({ timeout: 15000 });
     await dragGrip(ctx.page, -80, -40);
-    const screen = await waitWindow(ctx.instance, (win) => win.screen && win.screen_scale < 1.5 && win.screen_scale >= 1);
+    const screen = await waitWindow(ctx.instance, (win) => win.screen && win.screen_scale < 1.5 && win.screen_scale >= 0.7);
     await dragGrip(ctx.page, -900, -400);
-    await waitWindow(ctx.instance, (win) => win.screen && win.screen_scale === 1);
-    return `${rust}; egg ${smaller.scale} then 1, screen ${screen.screen_scale} then 1`;
+    await waitWindow(ctx.instance, (win) => win.screen && win.screen_scale === 0.7);
+    return `${rust}; egg ${smaller.scale} then 0.7, screen ${screen.screen_scale} then 0.7`;
   } finally {
     await resetWindow(ctx);
   }
@@ -2397,17 +2399,13 @@ async function checkDeviceKeys(ctx) {
 
   await page.locator('.v-dots button[data-dot="friends"]').click();
   await page.locator(".v-t", { hasText: "FRIENDS" }).waitFor({ timeout: 15000 });
-  if (!(await page.locator(".lcd").innerText()).includes("Friends is locked")) throw new Error("Friends copy changed");
-  if ((await hintText(page)) !== "Enter or click: go to Connect GitHub") throw new Error(await hintText(page));
-  await page.keyboard.press("Enter");
-  await page.locator(".ghb.sel").waitFor({ timeout: 15000 });
-  await page.keyboard.press("Enter");
-  await page.locator("div.soon", { hasText: "Friends are coming soon. You'll sign in with GitHub here." }).waitFor({ timeout: 15000 });
-  if (await hintText(page)) throw new Error("the GitHub note has a hint");
-  await page.keyboard.press("Backspace");
-  await page.locator(".ghb.sel").waitFor({ timeout: 15000 });
-  await page.keyboard.press("ArrowLeft");
-  if (!(await page.locator(".ghb.sel").count())) throw new Error("ArrowLeft left Connect GitHub");
+  if (!(await page.locator(".lcd").innerText()).includes("Friends are coming soon")) throw new Error("Friends copy changed");
+  if (await hintText(page)) throw new Error(`Friends hint ${await hintText(page)}`);
+
+  await page.locator('.v-dots button[data-dot="settings"]').click();
+  await page.locator(".v-t", { hasText: "SETTINGS" }).waitFor({ timeout: 15000 });
+  if (await page.locator(".ghb").count()) throw new Error("Connect GitHub row is still present");
+  if (await page.locator(".sizes").count()) throw new Error("SIZE row is still present");
 
   for (let i = 0; i < 12 && !(await page.locator(".vtiles.sel").count()); i++) await page.keyboard.press("ArrowUp");
   if (!(await page.locator(".vtiles.sel").count())) throw new Error("Up did not reach the shell row");
@@ -2418,16 +2416,15 @@ async function checkDeviceKeys(ctx) {
   if (!turned || turned === shellNow) throw new Error("ArrowRight did not change the shell");
   await page.keyboard.press("ArrowLeft");
   await page.locator(`#shell[data-shell="${shellNow}"]`).waitFor({ timeout: 15000 });
-  await page.keyboard.press("ArrowDown");
-  if (!(await page.locator(".sizes.sel").count())) throw new Error("Down did not reach Size");
-  if (!(await hintText(page)).toLowerCase().includes("next size")) throw new Error(await hintText(page));
-  await page.locator(".sz", { hasText: "Medium" }).click();
-  await waitWindow(ctx.instance, (win) => win.scale === 1.5 && !win.screen);
   await page.keyboard.press("Control+0");
   await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400);
   await page.keyboard.press("Control+Equal");
-  await waitWindow(ctx.instance, (win) => win.scale === 1.5);
+  await waitWindow(ctx.instance, (win) => win.scale > 1 && win.scale <= 2);
   await page.keyboard.press("Control+Minus");
+  await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400);
+  await page.keyboard.press("Control+Minus");
+  await waitWindow(ctx.instance, (win) => win.scale < 1 && win.scale >= 0.7);
+  await page.keyboard.press("Control+0");
   await waitWindow(ctx.instance, (win) => win.scale === 1 && win.width === 400);
   await page.keyboard.press("ArrowDown");
   const character = (await page.locator(".vcr.sel .cvn").innerText()).trim();
@@ -2865,22 +2862,28 @@ async function checkCloudStatus(ctx) {
   const summary = await cloudSummary(ctx.instance);
   const working = agentById(summary, "grok:bc-working");
   if (working.state !== "working" || working.plain_activity !== "Editing src/app.ts") throw new Error(JSON.stringify(working));
-  if (working.bot !== "Grok Build" || working.nickname !== "grokagatchi" || working.parent_id !== "grok:cloud-hub") {
-    throw new Error(JSON.stringify({ bot: working.bot, nickname: working.nickname, parent: working.parent_id }));
+  const hub = agentById(summary, "cloud:hub:grokagatchi");
+  if (!hub || hub.bot !== "Grokagatchi" || hub.children?.length < 3) {
+    throw new Error(JSON.stringify(hub));
   }
+  if (!hub.plain_activity.includes("Editing src/app.ts")) throw new Error(hub.plain_activity);
+  if (working.bot !== "Grokagatchi" || working.parent_id !== "cloud:hub:grokagatchi") {
+    throw new Error(JSON.stringify({ bot: working.bot, parent: working.parent_id }));
+  }
+  if (working.worktree !== "Grok Build") throw new Error(working.worktree ?? "missing worktree");
   if (working.git_branch !== "cursor/cloud-feed") throw new Error(working.git_branch);
-  if (working.status !== "working" || working.children?.length || working.parent_id) throw new Error("working cloud agent is a helper");
+  if (working.status !== "working" || working.children?.length) throw new Error("working cloud run still looks top-level");
   if (working.started_at !== "2026-12-04T21:35:00.000Z") throw new Error(`started_at ${working.started_at}`);
   const logText = (working.recent_log ?? []).map((line) => line.text).join("\n");
   const liveRow = (working.recent_log ?? []).at(-1);
   if (liveRow?.kind !== "edit" || liveRow?.text !== "src/app.ts") throw new Error(JSON.stringify(liveRow));
-  if (!logText.includes("Finished · No changes pushed · Finished in 14 min")) throw new Error(logText);
+  if (!logText.includes("Finished · no code changes · Finished in 14 min")) throw new Error(logText);
   if ((working.recent_log ?? []).length !== 2) throw new Error(`working log rows ${working.recent_log?.length}`);
   if (logText.includes("must never") || logText.includes("Do not copy")) throw new Error(logText);
   const done = agentById(summary, "grok:bc-done");
   if (done.state !== "done" || done.plain_activity !== "Opened a pull request") throw new Error(done.plain_activity);
   if (done.pr_url !== "https://github.com/example/grokagatchi/pull/7") throw new Error(done.pr_url);
-  if (done.bot !== "Grok Build" || done.parent_id !== "grok:cloud-hub") throw new Error(`${done.bot} ${done.parent_id}`);
+  if (done.bot !== "Grokagatchi" || done.parent_id !== "cloud:hub:grokagatchi") throw new Error(`${done.bot} ${done.parent_id}`);
   if (done.started_at !== "2026-12-04T21:35:50.000Z" || done.ended_at !== "2026-12-04T21:49:50.000Z") {
     throw new Error(`${done.started_at} ${done.ended_at}`);
   }
@@ -2894,7 +2897,7 @@ async function checkCloudStatus(ctx) {
   if (failed.state !== "error" || failed.liveness !== "inactive" || failed.plain_activity !== "Run failed") {
     throw new Error(`${failed.state} ${failed.liveness} ${failed.plain_activity}`);
   }
-  if (failed.bot !== "Grok Build" || failed.nickname !== "Runner" || failed.parent_id !== "grok:cloud-hub") {
+  if (failed.bot !== "Grokagatchi" || failed.nickname !== "Runner" || failed.parent_id !== "cloud:hub:grokagatchi") {
     throw new Error(`error bot ${failed.bot} ${failed.nickname} ${failed.parent_id}`);
   }
   const archived = agentById(summary, "grok:bc-archived");
@@ -2921,15 +2924,21 @@ async function checkCloudUsage(ctx) {
 async function checkCloudCodex(ctx) {
   const summary = await cloudSummary(ctx.instance);
   const pending = agentById(summary, "codex:task-pending");
-  if (pending.state !== "working" || pending.plain_activity !== "Running: Fix the feed" || pending.bot !== "Codex Cloud · Fix the feed") {
+  if (pending.state !== "working" || pending.plain_activity !== "Running: Fix the feed" || pending.bot !== "Grokagatchi") {
     throw new Error(`${pending.state} ${pending.plain_activity} ${pending.bot}`);
   }
-  if (pending.children?.length || pending.parent_id) throw new Error("codex cloud agent is a helper");
+  if (pending.parent_id !== "cloud:hub:grokagatchi" || pending.children?.length) {
+    throw new Error(`codex cloud fold ${pending.parent_id}`);
+  }
+  if (pending.worktree !== "Codex Cloud" || pending.nickname !== "Fix the feed") {
+    throw new Error(JSON.stringify({ worktree: pending.worktree, nickname: pending.nickname }));
+  }
   if (pending.model || pending.pr_url || pending.git_branch || pending.tokens.total !== 0 || pending.started_at) {
     throw new Error(JSON.stringify(pending));
   }
   const ready = agentById(summary, "codex:task-ready");
-  if (ready.state !== "done" || ready.plain_activity !== "Ready" || ready.bot !== "Codex Cloud") throw new Error(ready.plain_activity);
+  if (ready.state !== "done" || ready.plain_activity !== "Ready" || ready.bot !== "Grokagatchi") throw new Error(ready.plain_activity);
+  if (ready.parent_id !== "cloud:hub:grokagatchi") throw new Error(ready.parent_id);
   const text = JSON.stringify(summary);
   if (text.includes("hidden prompt") || text.includes("thirteen")) throw new Error("codex summary or title leaked");
   return "pending task working; ready task done; no prompt text";
@@ -2999,18 +3008,19 @@ async function checkCloudActiveNap(ctx) {
   const full = await cloudSummary(ctx.instance);
   const active = await activeSummaryOf(ctx.instance);
   const activeIds = new Set(active.agents.map((agent) => agent.id));
-  if (!activeIds.has("grok:bc-working") || !activeIds.has("codex:task-pending")) throw new Error([...activeIds].join(" "));
-  if (activeIds.has("grok:bc-done") || activeIds.has("grok:bc-error")) throw new Error([...activeIds].join(" "));
+  if (!activeIds.has("cloud:hub:grokagatchi") || !activeIds.has("grok:bc-working") || !activeIds.has("codex:task-pending")) {
+    throw new Error([...activeIds].join(" "));
+  }
+  if (!activeIds.has("grok:bc-done")) throw new Error("finished sub-agents follow the live hub in active view");
   const working = agentById(full, "grok:bc-working");
   const done = agentById(full, "grok:bc-done");
   if (NOW_MS - working.last_activity_ms < 120_000) throw new Error("working agent is inside the local window");
   if (NOW_MS - done.last_activity_ms > 120_000) throw new Error("done agent is outside the local window");
   const awake = await cloudGridBots(ctx.page);
-  for (const name of ["grokagatchi", "Codex Cloud · Fix the feed", "Grok Build · Runner"]) {
-    if (!awake.includes(name)) throw new Error(`Main is missing ${name}: ${awake.join(", ")}`);
+  if (!awake.includes("Grokagatchi") || awake.length !== 1) {
+    throw new Error(`Main should show one Grokagatchi tile: ${awake.join(", ")}`);
   }
-  if (awake.includes("Grok Build")) throw new Error("a finished cloud bot is on Main");
-  await openCloudBot(ctx.page, "grokagatchi");
+  await openCloudBot(ctx.page, "Grokagatchi");
   const drill = await ctx.page.locator(".lcd").innerText();
   if (!drill.includes("Editing src/app.ts")) throw new Error(drill);
   if (!drill.includes("Still running")) throw new Error(drill);
@@ -3022,19 +3032,13 @@ async function checkCloudActiveNap(ctx) {
   if (launchClock !== runClock && drill.includes(`${launchClock} on task`)) throw new Error(drill);
   if (!drill.includes("3110 tokens this run")) throw new Error(drill);
   if (!drill.includes("from cache")) throw new Error(drill);
-  if (drill.includes("HELPERS")) throw new Error("a cloud agent rendered as a helper");
-  await ctx.page.locator('.v-dots button[data-dot="sleeping"]').click();
-  await ctx.page.locator(".v-t", { hasText: "SLEEPING" }).waitFor({ timeout: 15000 });
-  await ctx.page.locator("[data-bot='Grok Build']").waitFor({ timeout: 15000 });
-  await ctx.page.locator("[data-bot='Grok Build']").click();
-  const slept = await ctx.page.locator(".lcd").innerText();
-  if (!slept.includes("Opened a pull request")) throw new Error(slept);
-  if (!slept.includes("Show the cloud run on the device")) throw new Error(slept);
-  if (!slept.includes("Check the cloud run clock on the device.")) throw new Error(slept);
-  if (!slept.includes("14 min on task") || !slept.includes("Finished in 14 min")) throw new Error(slept);
-  if (slept.includes("HELPERS")) throw new Error("a finished cloud agent rendered as a helper");
+  if (!drill.includes("SUB-AGENTS")) throw new Error("expected folded sub-agents on the bot page");
+  if (drill.includes("HELPERS")) throw new Error("helpers label should be sub-agents");
+  if (!drill.includes("Opened a pull request")) throw new Error("finished cloud run should appear under sub-agents");
+  if (!drill.includes("Show the cloud run on the device")) throw new Error(drill);
+  if (!drill.includes("Fix the feed")) throw new Error("codex cloud sub-agent should be listed");
   await capture(ctx.page, ctx.evidence, "cloud");
-  return "working cloud bots stay on Main; the finished one sleeps";
+  return "cloud runs fold under Grokagatchi on Main; finished runs show as sub-agents";
 }
 
 async function cloudGridBots(page) {

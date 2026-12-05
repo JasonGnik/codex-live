@@ -36,8 +36,8 @@ pub struct CommitPoint {
     pub subject: String,
 }
 
-/// Extra time after a terminal run's clock so a late push still lands in the window.
-pub const RUN_END_GRACE_MS: i64 = 60_000;
+/// Extra time after a terminal run's clock so a rebased or force-pushed commit still lands.
+pub const RUN_END_GRACE_MS: i64 = 45 * 60_000;
 
 /// End of the run window for matching commits. Live runs use `now_ms`.
 pub fn run_window_end(
@@ -70,7 +70,7 @@ pub fn summary_line(run: &CloudRunSummary) -> String {
                 .step
                 .clone()
                 .unwrap_or_else(|| "No changes pushed".to_string()),
-            _ => "No changes pushed".to_string(),
+            _ => "no code changes".to_string(),
         }
     } else {
         run.subjects.join(" · ")
@@ -86,7 +86,7 @@ pub fn legacy_log_entry(run: &CloudRunSummary) -> (LogKind, String) {
         RunOutcome::Cancelled => (LogKind::Finish, outcome_text(RunOutcome::Cancelled)),
         RunOutcome::Finished { duration_ms } => {
             let subjects = if run.subjects.is_empty() {
-                "No changes pushed".to_string()
+                "no code changes".to_string()
             } else {
                 run.subjects.join(" · ")
             };
@@ -441,7 +441,7 @@ fn one_commit(value: &Value) -> Option<CommitPoint> {
         .and_then(|d| d.as_str())
         .and_then(parse_iso_ms);
     let at_ms = match (author_ms, committer_ms) {
-        (Some(a), Some(c)) => a.min(c),
+        (Some(a), Some(c)) => a.max(c),
         (Some(a), None) => a,
         (None, Some(c)) => c,
         (None, None) => return None,
@@ -532,7 +532,7 @@ impl RepoRef {
 
     pub fn commits_url(&self, base: &str) -> String {
         format!(
-            "{base}/repos/{}/{}/commits?sha={}&per_page=20",
+            "{base}/repos/{}/{}/commits?sha={}&per_page=100",
             self.owner,
             self.repo,
             encode_query_component(&self.branch)
@@ -542,6 +542,15 @@ impl RepoRef {
     pub fn pull_url(&self, base: &str) -> Option<String> {
         self.pr
             .map(|n| format!("{base}/repos/{}/{}/pulls/{n}", self.owner, self.repo))
+    }
+
+    pub fn pull_commits_url(&self, base: &str) -> Option<String> {
+        self.pr.map(|n| {
+            format!(
+                "{base}/repos/{}/{}/pulls/{n}/commits?per_page=100",
+                self.owner, self.repo
+            )
+        })
     }
 }
 
@@ -827,13 +836,13 @@ mod tests {
             subjects: vec![],
             step: None,
         });
-        assert_eq!(line, "No changes pushed · Finished in 14 min");
+        assert_eq!(line, "no code changes · Finished in 14 min");
         let failed = summary_line(&CloudRunSummary {
             at_ms: 0,
             outcome: RunOutcome::Failed,
             subjects: vec![],
             step: None,
         });
-        assert_eq!(failed, "No changes pushed · Failed");
+        assert_eq!(failed, "no code changes · Failed");
     }
 }
