@@ -1,0 +1,137 @@
+// Stand-in for codex-live-server when the real box isn't reachable: same routes, same SSE shape.
+//   node scripts/mock-server.mjs [--file <summary.json>] [--port 8787]   serve a summary file (re-sent on change)
+//   node scripts/mock-server.mjs --demo                                  six bots in every state, live changes
+//   node scripts/mock-server.mjs --down                                  503 on every route (offline UI)
+import { createServer } from "node:http";
+import { readFileSync, watchFile } from "node:fs";
+import { parseArgs } from "node:util";
+
+const { values: opt } = parseArgs({
+  options: {
+    file: { type: "string", default: new URL("../../samples/summary.fixtures-live.json", import.meta.url).pathname },
+    port: { type: "string", default: "8787" },
+    demo: { type: "boolean", default: false },
+    down: { type: "boolean", default: false },
+  },
+});
+
+const clients = new Set();
+let summary = opt.demo ? demo(0) : JSON.parse(readFileSync(opt.file, "utf8"));
+
+function push() {
+  const frame = `event: summary\ndata: ${JSON.stringify(summary)}\n\n`;
+  for (const res of clients) res.write(frame);
+}
+
+if (opt.demo) {
+  let step = 0;
+  setInterval(() => ((summary = demo(++step)), push()), 3000);
+} else {
+  watchFile(opt.file, { interval: 500 }, () => {
+    summary = JSON.parse(readFileSync(opt.file, "utf8"));
+    push();
+  });
+}
+
+createServer((req, res) => {
+  const path = new URL(req.url, "http://x").pathname;
+  if (opt.down) return res.writeHead(503).end("mock server is down");
+  if (path === "/health") {
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, db_readable: true, sessions_dir: true, process_scan: true, now_ms: Date.now(), version: "mock" }));
+  }
+  if (path === "/summary") {
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify(summary));
+  }
+  if (path === "/events") {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    res.write(`event: summary\ndata: ${JSON.stringify(summary)}\n\n`);
+    clients.add(res);
+    const keepalive = setInterval(() => res.write(": keepalive\n\n"), 15000);
+    req.on("close", () => (clients.delete(res), clearInterval(keepalive)));
+    return;
+  }
+  res.writeHead(404).end();
+}).listen(Number(opt.port), "127.0.0.1", () => console.log(`mock codex-live on http://127.0.0.1:${opt.port}`));
+
+// ---- demo data: Design Studio's sample cast, shaped like a real Summary. Not real usage.
+
+function demo(step) {
+  const now = Date.now();
+  const iso = (ms) => new Date(ms).toISOString();
+  const agents = [];
+  const agent = (id, bot, state, tok, extra = {}) => {
+    const [cached, fresh, output, reasoning] = tok;
+    const live = state !== "done" && state !== "error";
+    const a = {
+      id, parent_id: null, provider: "codex", bot, nickname: null, state,
+      current_activity: { working: "running exec_command: cargo test", thinking: "reasoning", idle: "idle for 3m", done: "finished", error: "error: exit 101" }[state],
+      recent_log: [],
+      tokens: { cached_input: cached, uncached_input: fresh, output, reasoning, total: cached + fresh + output, context_window: 475000, last_turn_input: Math.round(fresh / 2), source: "rollout" },
+      model: "gpt-6.2-sol", started_at: iso(now - 14 * 60e3 - 32e3), ended_at: state === "done" ? iso(now - 60e3) : null,
+      liveness: live ? "live" : "recent", pid: live ? 4242 : null, cwd: `/workspace/${bot.toLowerCase().replace(/ /g, "-")}`,
+      worktree: "wt-demo", reasoning_effort: "high", git_branch: "demo", agent_path: null, depth: 0, children: [],
+      last_activity_at: iso(now - agents.length * 1000), last_activity_ms: now - agents.length * 1000,
+      ...extra,
+    };
+    agents.push(a);
+    return a;
+  };
+  const sub = (parent, n, nickname, state, total, startOffset) => {
+    const a = agent(`${parent.id}-${n}`, parent.bot, state, [Math.round(total * 0.9), Math.round(total * 0.08), Math.round(total * 0.02), Math.round(total * 0.01)], {
+      parent_id: parent.id, nickname, depth: 1, agent_path: `/root/${nickname}`, started_at: iso(now - 13 * 60e3 + startOffset * 1000),
+    });
+    parent.children.push(a.id);
+    return a;
+  };
+
+  const dyson = agent("demo-dyson", "Dyson Swarm", "working", [2105900, 188700, 54210, 40630], {
+    current_activity: "running exec_command: cargo test -p swarm",
+  });
+  const t = (s) => iso(now - (40 - s) * 1000);
+  dyson.recent_log = [
+    ["turn", "turn · gpt-6.2-sol (high)"],
+    ["tool", 'exec_command: rg -n "swarm_tick" src/'],
+    ["tool_result", "exit 0"],
+    ["reasoning", "reasoning"],
+    ["tool", "apply_patch: src/swarm/alloc.rs"],
+    ["tool_result", "tool returned"],
+    ["tool", "exec_command: cargo test -p swarm"],
+    ["tool_result", "exit 0"],
+    ["message", "Allocation pass ready for review"],
+    ["tool", "exec_command: git diff --stat"],
+    ["tool_result", "exit 0"],
+    ["tool", "exec_command: cargo test -p swarm"],
+  ].map(([kind, text], i) => ({ ts: t(i * 3), kind, text }));
+  sub(dyson, 1, "explorer", "done", 312400, 0);
+  sub(dyson, 2, "worker-1", "working", 401900, 60);
+  sub(dyson, 3, "worker-2", step % 4 === 3 ? "thinking" : "working", 358300, 120);
+  if (step % 6 >= 2) sub(dyson, 4, "reviewer", "working", 136210 + step * 1000, 600);
+
+  const career = agent("demo-career", "Career Agent", "working", [1284300, 96420, 31870, 18240]);
+  sub(career, 1, "researcher", "done", 402300, 0);
+  sub(career, 2, "drafter", "thinking", 188900, 60);
+  const redwood = agent("demo-redwood", "Redwood RAG", "thinking", [842100, 61300, 22410, 9870]);
+  sub(redwood, 1, "indexer", "working", 301400, 0);
+  agent("demo-kc", "Kardashev Clock", "idle", [476000, 39500, 14300, 7700]);
+  agent("demo-music", "Music Makers", "done", [310400, 24100, 8900, 3200]);
+  agent("demo-smb", "SMB Outreach", "error", [198600, 17800, 6100, 2050]);
+  agent("demo-owl", "Night Owl", "idle", [0, 0, 0, 0], { tokens: { cached_input: 0, uncached_input: 0, output: 0, reasoning: 0, total: 96000, context_window: null, last_turn_input: null, source: "db_total" } });
+
+  agents.sort((a, b) => b.last_activity_ms - a.last_activity_ms || a.id.localeCompare(b.id));
+  const by = (s) => agents.filter((a) => a.state === s).length;
+  const botsList = [...new Set(agents.map((a) => a.bot))].map((bot) => ({
+    bot, agents: agents.filter((a) => a.bot === bot).length, live: agents.filter((a) => a.bot === bot && a.liveness === "live").length,
+  }));
+  const reset = { epoch: Math.floor(now / 1000) + 2 * 86400 + 17 * 3600, iso: "" };
+  reset.iso = new Date(reset.epoch * 1000).toISOString();
+  return {
+    schema_version: 1, updated_at: iso(now), updated_at_ms: now,
+    weekly_limit_percent: 62, weekly_reset_at: reset,
+    rate_limits: { provider: "codex", plan_type: "pro", observed_at: iso(now), weekly: { used_percent: 62, window_minutes: 10080, resets_at: reset }, five_hour: null, credits: null },
+    counts: { agents: agents.length, threads_total: agents.length, live: agents.filter((a) => a.liveness === "live").length, recent: 0, by_state: { working: by("working"), thinking: by("thinking"), idle: by("idle"), done: by("done"), error: by("error") } },
+    bots: botsList, processes: [], agents,
+    sources: [{ provider: "codex", ok: true, process_scan: true, error: null }],
+  };
+}
