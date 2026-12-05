@@ -11,6 +11,11 @@ app/dist/
 .env
 .env.*
 
+# Verification skill evidence and local installs. The skill keeps artifacts after cleanup.
+artifacts/
+.cursor/skills/verify-codex-live/node_modules/
+.cursor/skills/verify-codex-live/run/
+
 # Never commit real Codex state or credentials; only the sanitized fixtures/ are tracked.
 auth.json
 state_*.sqlite

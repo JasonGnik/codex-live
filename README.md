@@ -249,3 +249,26 @@ python3 scripts/secret_scan.py --selftest && python3 scripts/secret_scan.py
 UPDATE_SCHEMA=1 cargo test -p codex-live-types    # regenerate schema.json
 UPDATE_SAMPLES=1 cargo test -p codex-live-server  # regenerate samples/ from fixtures
 ```
+
+## Verify
+
+The project-local skill `.cursor/skills/verify-codex-live/` drives the feed and the popup the way a person would: start a server, request `/health`, `/summary`, and `/events`, and open the popup. The feature map in `.cursor/skills/verify-codex-live/features/` lists every user-visible behavior and the check that covers it.
+
+From the repo root:
+
+```bash
+node .cursor/skills/verify-codex-live/verify.mjs run
+```
+
+That launches the real server against `samples/` (quiet fixtures, then the live-process sample) and `app/scripts/mock-server.mjs` (the demo cast, then a server that returns 503). It writes screenshots and logs under `artifacts/verify-codex-live/`. A skip is not a pass: the run fails if any check id never passed.
+
+One feature at a time:
+
+```bash
+node .cursor/skills/verify-codex-live/verify.mjs launch --server mock --sample demo
+node .cursor/skills/verify-codex-live/verify.mjs doctor
+node .cursor/skills/verify-codex-live/verify.mjs drive playground
+node .cursor/skills/verify-codex-live/verify.mjs cleanup
+```
+
+`launch` accepts `--server mock|binary` and `--sample demo|down|fixtures|fixtures-live`. `map` checks the feature files against the script without starting the app. The skill's own notes are in `.cursor/skills/verify-codex-live/SKILL.md`. On Linux the popup is the Vite webview plus a loopback stand-in for the Tauri feed subscription. The menu-bar tray itself is not part of this drive.
