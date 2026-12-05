@@ -26,7 +26,7 @@ pub fn build_summary(sources: &[Box<dyn SessionSource>], req: &SnapshotRequest) 
             limits.push((at, limit));
         }
     }
-    limits.sort_by(|a, b| b.0.cmp(&a.0));
+    limits.sort_by_key(|a| std::cmp::Reverse(a.0));
     if let Some((at, limit)) = limits.first() {
         rate = Some((*at, limit.clone()));
     }
