@@ -86,16 +86,30 @@ struct Cache {
     run_lists: HashMap<String, (i64, Vec<RunView>)>,
     usage: HashMap<String, (i64, Tokens)>,
     logged: Option<String>,
-    /// Safe commit subjects for a finished run. A running run is recomputed from `branch_commits`.
+    /// Safe commit subjects for a finished run. A running run is recomputed from `branch_github`.
     run_subjects: HashMap<String, Vec<String>>,
     /// Latest safe step for a run, and when the stream was read.
     run_steps: HashMap<String, (i64, String)>,
-    /// Commit subjects for `owner/repo/branch`, and when GitHub was asked.
-    branch_commits: HashMap<String, (i64, Vec<CommitPoint>)>,
+    /// GitHub commits payload per branch, and when that branch was last fetched.
+    branch_github: HashMap<String, BranchGithubState>,
+    /// Terminal runs that were matched against a fetched branch and stayed empty.
+    run_subject_sweeps: HashMap<String, i64>,
     pr_titles: HashMap<String, String>,
     /// Do not call GitHub before this instant. Unauthenticated traffic stays near 60/hour.
     github_not_before_ms: i64,
+    /// Do not open a run stream before this instant after a stream `429`.
+    stream_not_before_ms: i64,
 }
+
+/// Cached GitHub commits for one branch.
+#[derive(Clone, Debug)]
+struct BranchGithubState {
+    fetched_at_ms: i64,
+    quiet_until_ms: i64,
+    points: Vec<CommitPoint>,
+}
+
+const BRANCH_GITHUB_TTL_MS: i64 = 60_000;
 
 #[derive(Clone)]
 struct RunView {
@@ -149,9 +163,11 @@ impl GrokCloudSource {
                 logged: None,
                 run_subjects: HashMap::new(),
                 run_steps: HashMap::new(),
-                branch_commits: HashMap::new(),
+                branch_github: HashMap::new(),
+                run_subject_sweeps: HashMap::new(),
                 pr_titles: HashMap::new(),
                 github_not_before_ms: 0,
+                stream_not_before_ms: 0,
             }),
         }
     }
@@ -382,17 +398,21 @@ impl GrokCloudSource {
         let mut subjects = HashMap::new();
         let mut steps = HashMap::new();
         let mut titles = HashMap::new();
-        let mut branch_commits = HashMap::new();
+        let mut branch_github = HashMap::new();
+        let mut sweeps = HashMap::new();
         let mut github_not_before;
+        let mut stream_not_before;
         {
             let cache = self.lock();
             subjects.clone_from(&cache.run_subjects);
             steps.clone_from(&cache.run_steps);
             titles.clone_from(&cache.pr_titles);
-            branch_commits.clone_from(&cache.branch_commits);
+            branch_github.clone_from(&cache.branch_github);
+            sweeps.clone_from(&cache.run_subject_sweeps);
             github_not_before = cache.github_not_before_ms;
+            stream_not_before = cache.stream_not_before_ms;
         }
-        if let Some(wait) = self.fill_activity(
+        self.fill_activity(
             now,
             &auth,
             &listed_agents,
@@ -402,13 +422,12 @@ impl GrokCloudSource {
                 subjects: &mut subjects,
                 steps: &mut steps,
                 titles: &mut titles,
-                branch_commits: &mut branch_commits,
+                branch_github: &mut branch_github,
+                sweeps: &mut sweeps,
                 github_not_before: &mut github_not_before,
+                stream_not_before: &mut stream_not_before,
             },
-        ) {
-            self.limited(now, wait);
-            return;
-        }
+        );
         let agents = listed_agents
             .iter()
             .filter_map(|row| {
@@ -462,13 +481,15 @@ impl GrokCloudSource {
         cache.usage = usage;
         cache.run_subjects = subjects;
         cache.run_steps = steps;
-        cache.branch_commits = branch_commits;
+        cache.branch_github = branch_github;
+        cache.run_subject_sweeps = sweeps;
         cache.pr_titles = titles;
         cache.github_not_before_ms = github_not_before;
+        cache.stream_not_before_ms = stream_not_before;
     }
 
     /// Fills commit subjects, the current step, and pull request titles.
-    /// A Cloud Agents `429` returns the wait. GitHub failures only move the quiet backoff.
+    /// Stream `429` backs off only the stream. GitHub commit work always runs and is cached.
     fn fill_activity(
         &self,
         now: i64,
@@ -477,17 +498,17 @@ impl GrokCloudSource {
         lists: &HashMap<String, (i64, Vec<RunView>)>,
         details: &HashMap<String, RunView>,
         hold: &mut GithubHold<'_>,
-    ) -> Option<u64> {
+    ) {
         let GithubHold {
             subjects,
             steps,
             titles,
-            branch_commits,
+            branch_github,
+            sweeps,
             github_not_before,
+            stream_not_before,
         } = hold;
         let mut streamed = false;
-        let mut missing_terminal: Option<RepoRef> = None;
-        let mut refresh_live: Option<RepoRef> = None;
         let mut wanted_pr: Option<(String, String)> = None;
         for row in listed {
             if !wants_run_history(row, now) {
@@ -499,7 +520,11 @@ impl GrokCloudSource {
                     continue;
                 }
                 let live = run_is_live(run);
-                if live && !streamed && row.latest_run_id.as_deref() == Some(run.id.as_str()) {
+                if live
+                    && !streamed
+                    && now >= **stream_not_before
+                    && row.latest_run_id.as_deref() == Some(run.id.as_str())
+                {
                     let fresh = steps
                         .get(&run.id)
                         .is_some_and(|(at, _)| now.saturating_sub(*at) < 15_000);
@@ -513,7 +538,11 @@ impl GrokCloudSource {
                                 status: 429,
                                 retry_after_secs,
                                 ..
-                            } => return Some(retry_after_secs.unwrap_or(60)),
+                            } => {
+                                let wait =
+                                    retry_after_secs.unwrap_or(60).clamp(1, 900) as i64 * 1000;
+                                **stream_not_before = now.saturating_add(wait);
+                            }
                             cloud_http::GetResponse {
                                 status: 200, body, ..
                             } => {
@@ -541,33 +570,30 @@ impl GrokCloudSource {
                         wanted_pr = Some((url, pull));
                     }
                 }
-                let cached = branch_commits
-                    .get(&repo.key())
-                    .is_some_and(|(at, _)| now.saturating_sub(*at) < 60_000);
-                if !live
-                    && !terminal_subjects_locked(subjects, &run.id)
-                    && !cached
-                    && missing_terminal.is_none()
-                {
-                    missing_terminal = Some(repo);
-                } else if live && !cached {
-                    refresh_live = Some(repo);
-                }
             }
         }
-        let wanted = if missing_terminal.is_some() {
-            missing_terminal
-        } else if wanted_pr.is_some() {
-            None
-        } else {
-            refresh_live
+        let pick_ctx = BranchPick {
+            listed,
+            lists,
+            details,
+            subjects,
+            sweeps,
+            branches: branch_github,
+            now,
         };
+        let wanted = pick_branch_github_fetch(pick_ctx);
         let authed = self.github_token.is_some();
         let pace_ms: i64 = if authed { 15_000 } else { 60_000 };
         if now >= **github_not_before {
             let mut used = 0i64;
             let mut stopped = false;
             if let Some(repo) = wanted {
+                let key = repo.key();
+                let mut state = BranchGithubState {
+                    fetched_at_ms: now,
+                    quiet_until_ms: 0,
+                    points: Vec::new(),
+                };
                 match self.github.get(
                     &repo.commits_url(&self.github_base),
                     self.github_token.as_deref(),
@@ -578,6 +604,7 @@ impl GrokCloudSource {
                         ..
                     } => {
                         let wait = retry_after_secs.unwrap_or(60).clamp(1, 900) as i64 * 1000;
+                        state.quiet_until_ms = now.saturating_add(wait);
                         **github_not_before = now.saturating_add(wait);
                         stopped = true;
                     }
@@ -585,40 +612,57 @@ impl GrokCloudSource {
                         status: 200, body, ..
                     } => {
                         if let Ok(value) = serde_json::from_str::<Value>(&body) {
-                            branch_commits
-                                .insert(repo.key(), (now, cloud_activity::commit_points(&value)));
+                            state.points = cloud_activity::commit_points(&value);
                         }
                         used += 1;
                     }
                     _ => {
+                        state.quiet_until_ms = now.saturating_add(pace_ms);
                         used += 1;
                     }
                 }
+                branch_github.insert(key, state);
             }
             if !stopped {
-                if let Some((page, pull)) = wanted_pr.clone() {
-                    match self.github.get(&pull, self.github_token.as_deref()) {
-                        cloud_http::GetResponse {
-                            status: 429 | 403,
-                            retry_after_secs,
-                            ..
-                        } => {
-                            let wait = retry_after_secs.unwrap_or(60).clamp(1, 900) as i64 * 1000;
-                            **github_not_before = now.saturating_add(wait);
-                            stopped = true;
-                        }
-                        cloud_http::GetResponse {
-                            status: 200, body, ..
-                        } => {
-                            if let Ok(value) = serde_json::from_str::<Value>(&body) {
-                                if let Some(title) = cloud_activity::pr_title(&value) {
-                                    titles.insert(page, title);
-                                }
+                let defer_pr = pick_branch_github_pass(
+                    &BranchPick {
+                        listed,
+                        lists,
+                        details,
+                        subjects,
+                        sweeps,
+                        branches: branch_github,
+                        now,
+                    },
+                    false,
+                )
+                .is_some();
+                if !defer_pr {
+                    if let Some((page, pull)) = wanted_pr.clone() {
+                        match self.github.get(&pull, self.github_token.as_deref()) {
+                            cloud_http::GetResponse {
+                                status: 429 | 403,
+                                retry_after_secs,
+                                ..
+                            } => {
+                                let wait =
+                                    retry_after_secs.unwrap_or(60).clamp(1, 900) as i64 * 1000;
+                                **github_not_before = now.saturating_add(wait);
+                                stopped = true;
                             }
-                            used += 1;
-                        }
-                        _ => {
-                            used += 1;
+                            cloud_http::GetResponse {
+                                status: 200, body, ..
+                            } => {
+                                if let Ok(value) = serde_json::from_str::<Value>(&body) {
+                                    if let Some(title) = cloud_activity::pr_title(&value) {
+                                        titles.insert(page, title);
+                                    }
+                                }
+                                used += 1;
+                            }
+                            _ => {
+                                used += 1;
+                            }
                         }
                     }
                 }
@@ -632,7 +676,7 @@ impl GrokCloudSource {
                 continue;
             }
             for run in history_for(row, lists, details) {
-                if run.id.is_empty() || terminal_subjects_locked(subjects, &run.id) {
+                if run.id.is_empty() || terminal_subjects_locked(subjects, sweeps, &run.id) {
                     continue;
                 }
                 let Some(repo) = cloud_activity::repo_branch(
@@ -644,7 +688,7 @@ impl GrokCloudSource {
                 ) else {
                     continue;
                 };
-                let Some((_, points)) = branch_commits.get(&repo.key()) else {
+                let Some(state) = branch_github.get(&repo.key()) else {
                     continue;
                 };
                 let Some(start) = run.created_ms else {
@@ -658,15 +702,21 @@ impl GrokCloudSource {
                     live,
                     now,
                 );
-                let found = cloud_activity::subjects_in_window(points, start, end);
-                if live || !found.is_empty() {
+                let found = cloud_activity::subjects_in_window(&state.points, start, end);
+                if live {
+                    if !found.is_empty() {
+                        subjects.insert(run.id.clone(), found);
+                    } else {
+                        subjects.remove(&run.id);
+                    }
+                } else if !found.is_empty() {
                     subjects.insert(run.id.clone(), found);
                 } else {
+                    sweeps.insert(run.id.clone(), now);
                     subjects.remove(&run.id);
                 }
             }
         }
-        None
     }
 
     fn fetch(&self, path: &str, auth: &str) -> Fetch {
@@ -801,8 +851,91 @@ struct GithubHold<'a> {
     subjects: &'a mut HashMap<String, Vec<String>>,
     steps: &'a mut HashMap<String, (i64, String)>,
     titles: &'a mut HashMap<String, String>,
-    branch_commits: &'a mut HashMap<String, (i64, Vec<cloud_activity::CommitPoint>)>,
+    branch_github: &'a mut HashMap<String, BranchGithubState>,
+    sweeps: &'a mut HashMap<String, i64>,
     github_not_before: &'a mut i64,
+    stream_not_before: &'a mut i64,
+}
+
+fn branch_github_fresh(state: &BranchGithubState, now: i64) -> bool {
+    now.saturating_sub(state.fetched_at_ms) < BRANCH_GITHUB_TTL_MS
+}
+
+fn branch_github_quiet(state: &BranchGithubState, now: i64) -> bool {
+    now < state.quiet_until_ms
+}
+
+struct BranchPick<'a> {
+    listed: &'a [Listed],
+    lists: &'a HashMap<String, (i64, Vec<RunView>)>,
+    details: &'a HashMap<String, RunView>,
+    subjects: &'a HashMap<String, Vec<String>>,
+    sweeps: &'a HashMap<String, i64>,
+    branches: &'a HashMap<String, BranchGithubState>,
+    now: i64,
+}
+
+fn pick_branch_github_fetch(ctx: BranchPick<'_>) -> Option<RepoRef> {
+    pick_branch_github_pass(&ctx, false).or_else(|| pick_branch_github_pass(&ctx, true))
+}
+
+fn pick_branch_github_pass(ctx: &BranchPick<'_>, live_only: bool) -> Option<RepoRef> {
+    let BranchPick {
+        listed,
+        lists,
+        details,
+        subjects,
+        sweeps,
+        branches,
+        now,
+    } = *ctx;
+    let mut pick: Option<(RepoRef, i64)> = None;
+    for row in listed {
+        if !wants_run_history(row, now) {
+            continue;
+        }
+        for run in history_for(row, lists, details) {
+            if run.id.is_empty() {
+                continue;
+            }
+            let live = run_is_live(&run);
+            if live_only != live {
+                continue;
+            }
+            if !live && terminal_subjects_locked(subjects, sweeps, &run.id) {
+                continue;
+            }
+            let Some(repo) = cloud_activity::repo_branch(
+                run.repo_url
+                    .as_deref()
+                    .or_else(|| row.repo_urls.first().map(String::as_str)),
+                run.branch.as_deref(),
+                run.pr_url.as_deref(),
+            ) else {
+                continue;
+            };
+            let key = repo.key();
+            let Some(state) = branches.get(&key) else {
+                let rank = -1_i64;
+                match &pick {
+                    None => pick = Some((repo, rank)),
+                    Some((_, best)) if rank < *best => pick = Some((repo, rank)),
+                    _ => {}
+                }
+                continue;
+            };
+            if branch_github_quiet(state, now) || branch_github_fresh(state, now) {
+                continue;
+            }
+            let rank = state.fetched_at_ms;
+            match &pick {
+                None => pick = Some((repo, rank)),
+                Some((_, best)) if rank < *best => pick = Some((repo, rank)),
+                _ => {}
+            }
+        }
+    }
+    pick.map(|(repo, _)| repo)
 }
 
 struct Shown<'a> {
@@ -1124,8 +1257,12 @@ fn run_log(
     lines
 }
 
-fn terminal_subjects_locked(subjects: &HashMap<String, Vec<String>>, run_id: &str) -> bool {
-    subjects.get(run_id).is_some_and(|rows| !rows.is_empty())
+fn terminal_subjects_locked(
+    subjects: &HashMap<String, Vec<String>>,
+    sweeps: &HashMap<String, i64>,
+    run_id: &str,
+) -> bool {
+    subjects.get(run_id).is_some_and(|rows| !rows.is_empty()) || sweeps.contains_key(run_id)
 }
 
 fn run_is_live(run: &RunView) -> bool {
@@ -1374,12 +1511,15 @@ mod tests {
     }
 
     #[test]
-    fn empty_terminal_subjects_stay_unlocked() {
+    fn empty_terminal_subjects_stay_unlocked_until_swept() {
+        let subjects = HashMap::new();
+        let mut sweeps = HashMap::new();
+        assert!(!terminal_subjects_locked(&subjects, &sweeps, "run"));
+        sweeps.insert("run".into(), NOW);
+        assert!(terminal_subjects_locked(&subjects, &sweeps, "run"));
         let mut subjects = HashMap::new();
-        subjects.insert("run".into(), Vec::<String>::new());
-        assert!(!terminal_subjects_locked(&subjects, "run"));
         subjects.insert("run".into(), vec!["Reduce every shell command".into()]);
-        assert!(terminal_subjects_locked(&subjects, "run"));
+        assert!(terminal_subjects_locked(&subjects, &HashMap::new(), "run"));
     }
 
     #[test]
@@ -1723,6 +1863,252 @@ mod tests {
         assert_eq!(
             json_u64(v.get("totalUsage").unwrap(), "inputTokens"),
             Some(12480)
+        );
+    }
+
+    struct TrackingGithub {
+        urls: Mutex<Vec<String>>,
+    }
+
+    impl GithubGet for TrackingGithub {
+        fn get(&self, url: &str, bearer: Option<&str>) -> GetResponse {
+            assert_eq!(bearer, Some(GH));
+            self.urls.lock().unwrap().push(url.to_string());
+            let file = if url.contains("cloud-agents-feed-ef62") {
+                "commits-feed-empty.json"
+            } else if url.contains("security-feed-boundary-401e") {
+                "commits-security-401e.json"
+            } else if url.contains("done-work") {
+                "commits-done.json"
+            } else {
+                return GetResponse {
+                    status: 404,
+                    retry_after_secs: None,
+                    body: "[]".into(),
+                };
+            };
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/cloud/github")
+                .join(file);
+            GetResponse {
+                status: 200,
+                retry_after_secs: None,
+                body: fs::read_to_string(path).unwrap(),
+            }
+        }
+    }
+
+    struct SubjectPollScript {
+        hits: Mutex<Vec<String>>,
+        list_fixture: &'static str,
+        stream_429: bool,
+    }
+
+    impl CloudGet for SubjectPollScript {
+        fn get(&self, url: &str, authorization: &str) -> GetResponse {
+            assert!(authorization.starts_with("Basic "), "auth scheme");
+            self.hits.lock().unwrap().push(path_of(url));
+            let path = path_of(url);
+            if path.ends_with("/stream") && self.stream_429 {
+                return GetResponse {
+                    status: 429,
+                    retry_after_secs: Some(120),
+                    body: "{}".into(),
+                };
+            }
+            let file = match path.as_str() {
+                "/v1/agents" => self.list_fixture,
+                "/v1/agents/bc-working/runs" => "runs-working.json",
+                "/v1/agents/bc-working/runs/run-working" => "run-working.json",
+                "/v1/agents/bc-working/runs/run-working/stream" => "stream-working.txt",
+                "/v1/agents/bc-feed/runs" => "runs-feed.json",
+                "/v1/agents/bc-security/runs" => "runs-security.json",
+                _ => {
+                    return GetResponse {
+                        status: 404,
+                        retry_after_secs: None,
+                        body: "{}".into(),
+                    };
+                }
+            };
+            GetResponse {
+                status: 200,
+                retry_after_secs: None,
+                body: fixture(file),
+            }
+        }
+    }
+
+    fn subject_source(
+        script: Arc<SubjectPollScript>,
+        github: Arc<TrackingGithub>,
+    ) -> GrokCloudSource {
+        GrokCloudSource::new(
+            Some(KEY.into()),
+            "http://127.0.0.1:9".into(),
+            12_000,
+            300_000,
+            script,
+        )
+        .with_github(github, Some(GH.into()))
+    }
+
+    fn subject_now() -> i64 {
+        parse_iso_ms("2026-12-05T18:00:00.000Z").unwrap()
+    }
+
+    fn subject_req() -> SnapshotRequest {
+        SnapshotRequest {
+            now_ms: subject_now(),
+            window_ms: 24 * 3_600_000,
+            recent_ms: 600_000,
+            idle_after_secs: 120,
+            subagent_live_ms: 120_000,
+        }
+    }
+
+    fn runline_row(agent: &Agent) -> bool {
+        agent
+            .recent_log
+            .iter()
+            .any(|line| line.text.contains("RunLine"))
+    }
+
+    #[test]
+    fn security_finished_run_lists_runline_after_one_poll() {
+        let script = Arc::new(SubjectPollScript {
+            hits: Mutex::new(Vec::new()),
+            list_fixture: "list-security-only.json",
+            stream_429: false,
+        });
+        let github = Arc::new(TrackingGithub {
+            urls: Mutex::new(Vec::new()),
+        });
+        let src = subject_source(script, github.clone());
+        let snap = src.snapshot(&subject_req());
+        assert!(snap.status.ok, "{:?}", snap.status.error);
+        let security = snap
+            .agents
+            .iter()
+            .find(|agent| agent.id == "grok:bc-security")
+            .expect("security agent");
+        assert!(
+            runline_row(security),
+            "log {:?}",
+            security
+                .recent_log
+                .iter()
+                .map(|l| &l.text)
+                .collect::<Vec<_>>()
+        );
+        assert!(github
+            .urls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|url| url.contains("security-feed-boundary-401e")));
+    }
+
+    #[test]
+    fn live_stream_429_still_attaches_other_branch_subjects() {
+        let script = Arc::new(SubjectPollScript {
+            hits: Mutex::new(Vec::new()),
+            list_fixture: "list-stream-and-security.json",
+            stream_429: true,
+        });
+        let github = Arc::new(TrackingGithub {
+            urls: Mutex::new(Vec::new()),
+        });
+        let src = subject_source(script, github.clone());
+        let snap = src.snapshot(&subject_req());
+        assert!(snap.status.ok, "{:?}", snap.status.error);
+        let security = snap
+            .agents
+            .iter()
+            .find(|agent| agent.id == "grok:bc-security")
+            .unwrap();
+        assert!(runline_row(security), "stream 429 must not skip commits");
+        assert!(github
+            .urls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|url| url.contains("security-feed-boundary-401e")));
+        let again = src.snapshot(&subject_req());
+        let again_security = again
+            .agents
+            .iter()
+            .find(|agent| agent.id == "grok:bc-security")
+            .unwrap();
+        assert!(
+            runline_row(again_security),
+            "subjects must stay cached when the poll would have returned early on stream backoff"
+        );
+    }
+
+    #[test]
+    fn github_fetch_rotates_after_empty_feed_branch_sweep() {
+        let script = Arc::new(SubjectPollScript {
+            hits: Mutex::new(Vec::new()),
+            list_fixture: "list-subject-branches.json",
+            stream_429: false,
+        });
+        let github = Arc::new(TrackingGithub {
+            urls: Mutex::new(Vec::new()),
+        });
+        let src = subject_source(script, github.clone());
+        let first = src.snapshot(&subject_req());
+        assert!(first.status.ok);
+        let feed = first
+            .agents
+            .iter()
+            .find(|agent| agent.id == "grok:bc-feed")
+            .unwrap();
+        assert!(
+            feed.recent_log
+                .iter()
+                .any(|line| line.text.starts_with("No changes pushed")),
+            "feed branch had no commits in the window"
+        );
+        let urls = github.urls.lock().unwrap().clone();
+        let feed_fetches = urls
+            .iter()
+            .filter(|url| url.contains("cloud-agents-feed-ef62"))
+            .count();
+        assert_eq!(
+            feed_fetches, 1,
+            "first poll must mark the feed branch fetched"
+        );
+        assert!(
+            !urls
+                .iter()
+                .any(|url| url.contains("security-feed-boundary")),
+            "second branch must wait until feed runs are swept"
+        );
+        let mut later = subject_req();
+        later.now_ms = subject_now() + 20_000;
+        let second = src.snapshot(&later);
+        let security = second
+            .agents
+            .iter()
+            .find(|agent| agent.id == "grok:bc-security")
+            .unwrap();
+        assert!(
+            runline_row(security),
+            "second poll must fetch the other branch"
+        );
+        let urls = github.urls.lock().unwrap();
+        assert!(
+            urls.iter()
+                .any(|url| url.contains("security-feed-boundary-401e")),
+            "fetched {urls:?}"
+        );
+        assert_eq!(
+            urls.iter()
+                .filter(|url| url.contains("cloud-agents-feed-ef62"))
+                .count(),
+            1,
+            "must not refetch the feed branch while it is fresh and swept"
         );
     }
 }
