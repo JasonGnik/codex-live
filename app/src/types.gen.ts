@@ -242,7 +242,7 @@ export interface Agent {
 export interface LogEntry {
   kind: LogKind;
   /**
-   * At most ~80 characters, secrets redacted.
+   * Secrets redacted. Most lines are about 80 characters. A cloud activity row can be longer so a few commit subjects fit.
    */
   text: string;
   /**

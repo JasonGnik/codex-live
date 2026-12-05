@@ -431,7 +431,7 @@
           "$ref": "#/definitions/LogKind"
         },
         "text": {
-          "description": "At most ~80 characters, secrets redacted.",
+          "description": "Secrets redacted. Most lines are about 80 characters. A cloud activity row can be longer so a few commit subjects fit.",
           "type": "string"
         },
         "ts": {
