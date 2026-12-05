@@ -1,18 +1,20 @@
-//! Codex Live popup. On macOS: a menu-bar tray app (no Dock icon) whose window drops below the
-//! tray icon and hides on blur. Elsewhere: a normal window. The webview only renders the
-//! [`feed::FeedSnapshot`] it is sent; all networking is in `feed.rs`.
+//! Codex Live widget. A frameless transparent window, shown on launch, with a menu-bar
+//! tray as a second way to show, hide, and quit. The webview only renders the
+//! [`feed::FeedSnapshot`] it is sent; all networking is in `feed.rs`. Window and login
+//! calls stay in [`desktop`].
 
 mod config;
+mod desktop;
 mod feed;
+mod settings;
+mod window;
 
 use config::Config;
+use settings::LocalSettings;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Manager, State, WindowEvent};
 use tokio::sync::{watch, Notify};
-
-/// Whether the window is a tray popup (hide on blur) or a normal window.
-const MENU_BAR: bool = cfg!(target_os = "macos");
+use window::{Placement, WindowChrome, WindowSnapshot};
 
 struct AppState {
     config: Mutex<Config>,
@@ -21,8 +23,10 @@ struct AppState {
     recent: watch::Sender<bool>,
     retry: Arc<Notify>,
     feed: feed::Shared,
-    /// Set when blur hides the popup, so the tray click that caused the blur doesn't reopen it.
-    hidden_at: Mutex<Option<Instant>>,
+    /// Expanded or collapsed, the last logical position, and launch-at-login.
+    chrome: Mutex<WindowChrome>,
+    /// Selected shell id and the bot-to-character map. Not the window.
+    appearance: Mutex<LocalSettings>,
 }
 
 #[tauri::command]
@@ -65,30 +69,70 @@ fn quit(app: AppHandle) {
     app.exit(0);
 }
 
-fn set_visible(window: &WebviewWindow, visible: bool) {
-    if visible {
-        let _ = window.show();
-        let _ = window.set_focus();
-    } else {
-        let _ = window.hide();
+#[tauri::command]
+fn get_settings(state: State<AppState>) -> LocalSettings {
+    state.appearance.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn window_state(state: State<AppState>) -> WindowSnapshot {
+    state.chrome.lock().unwrap().snapshot()
+}
+
+#[tauri::command]
+fn set_placement(
+    app: AppHandle,
+    state: State<AppState>,
+    placement: Placement,
+) -> Result<WindowSnapshot, String> {
+    let snapshot = {
+        let mut chrome = state.chrome.lock().unwrap();
+        chrome.placement = placement;
+        window::save(&app, &chrome)?;
+        chrome.snapshot()
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        desktop::resize(&window, placement.frame())?;
     }
-    // The UI pauses animations and skips rendering while hidden.
-    let _ = window.emit("popup-visible", visible);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn set_launch_at_login(
+    app: AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<WindowSnapshot, String> {
+    desktop::sync_login(&app, enabled)?;
+    let mut chrome = state.chrome.lock().unwrap();
+    chrome.launch_at_login = enabled;
+    window::save(&app, &chrome)?;
+    Ok(chrome.snapshot())
+}
+
+#[tauri::command]
+fn drag_window(app: AppHandle) -> Result<(), String> {
+    let window = app.get_webview_window("main").ok_or("no main window")?;
+    desktop::drag(&window)
+}
+
+#[tauri::command]
+fn fit_window(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
+    let window = app.get_webview_window("main").ok_or("no main window")?;
+    desktop::fit(&window, width, height)
 }
 
 #[cfg(target_os = "macos")]
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-    use tauri_plugin_positioner::{Position, WindowExt};
 
     let quit = MenuItem::with_id(app, "quit", "Quit Codex Live", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&quit])?;
     TrayIconBuilder::with_id("main")
-        .icon(tauri::image::Image::from_bytes(include_bytes!(
+        .icon_templated(tauri::image::Image::from_bytes(include_bytes!(
             "../icons/tray-template.png"
         ))?)
-        .icon_as_template(true)
         .tooltip("Codex Live")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -98,7 +142,6 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         .on_tray_icon_event(|tray, event| {
-            tauri_plugin_positioner::on_tray_event(tray.app_handle(), &event);
             let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -111,17 +154,11 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             let Some(window) = app.get_webview_window("main") else {
                 return;
             };
-            let just_hidden = app
-                .state::<AppState>()
-                .hidden_at
-                .lock()
-                .unwrap()
-                .is_some_and(|t| t.elapsed().as_millis() < 300);
-            if window.is_visible().unwrap_or(false) || just_hidden {
-                set_visible(&window, false);
+            // The tray does not move the widget. Position is the saved one.
+            if window.is_visible().unwrap_or(false) {
+                let _ = desktop::hide_window(&window);
             } else {
-                let _ = window.move_window(Position::TrayBottomCenter);
-                set_visible(&window, true);
+                let _ = desktop::show_window(&window);
             }
         })
         .build(app)?;
@@ -130,15 +167,27 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_positioner::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_autostart::init(
+        tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+        None,
+    ));
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+
+    builder
         .invoke_handler(tauri::generate_handler![
             get_config,
             set_servers,
             feed_snapshot,
             retry_now,
             set_recent,
-            quit
+            quit,
+            get_settings,
+            window_state,
+            set_placement,
+            set_launch_at_login,
+            drag_window,
+            fit_window
         ])
         .setup(|app| {
             let config = config::load(app.handle());
@@ -146,13 +195,26 @@ pub fn run() {
             let (recent_tx, recent_rx) = watch::channel(false);
             let shared: feed::Shared = Arc::new(Mutex::new(feed::initial(&config.servers[0])));
             let retry = Arc::new(Notify::new());
+
+            let window = app.get_webview_window("main").expect("main window");
+            let mut chrome = window::load(app.handle());
+            if chrome.x.is_none() || chrome.y.is_none() {
+                if let Some((x, y)) = desktop::initial_origin(&window, chrome.frame()) {
+                    chrome.x = Some(x);
+                    chrome.y = Some(y);
+                    let _ = window::save(app.handle(), &chrome);
+                }
+            }
+            let launch_at_login = chrome.launch_at_login;
+            let appearance = settings::ensure(app.handle());
             app.manage(AppState {
                 config: Mutex::new(config),
                 servers,
                 recent: recent_tx,
                 retry: retry.clone(),
                 feed: shared.clone(),
-                hidden_at: Mutex::new(None),
+                chrome: Mutex::new(chrome.clone()),
+                appearance: Mutex::new(appearance),
             });
             tauri::async_runtime::spawn(feed::run(
                 app.handle().clone(),
@@ -167,21 +229,26 @@ pub fn run() {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
                 build_tray(app)?;
             }
-            if !MENU_BAR {
-                let window = app.get_webview_window("main").expect("main window");
-                window.set_decorations(true)?;
-                window.set_always_on_top(false)?;
-                window.set_skip_taskbar(false)?;
-                window.set_resizable(true)?;
-                set_visible(&window, true);
+            desktop::present(&window, &chrome).map_err(
+                |message| -> Box<dyn std::error::Error> { std::io::Error::other(message).into() },
+            )?;
+            // A missing login item must not keep the widget from opening.
+            if let Err(err) = desktop::sync_login(app.handle(), launch_at_login) {
+                eprintln!("codex-live: launch at login: {err}");
             }
             Ok(())
         })
         .on_window_event(|window, event| {
-            if MENU_BAR && matches!(event, WindowEvent::Focused(false)) {
-                if let Some(w) = window.app_handle().get_webview_window(window.label()) {
-                    *window.state::<AppState>().hidden_at.lock().unwrap() = Some(Instant::now());
-                    set_visible(&w, false);
+            if let WindowEvent::Moved(position) = event {
+                let (x, y) = desktop::logical_origin(window, *position);
+                let state = window.state::<AppState>();
+                let changed = {
+                    let mut chrome = state.chrome.lock().unwrap();
+                    chrome.note_position(x, y)
+                };
+                if changed {
+                    let chrome = state.chrome.lock().unwrap().clone();
+                    let _ = window::save(window.app_handle(), &chrome);
                 }
             }
         })

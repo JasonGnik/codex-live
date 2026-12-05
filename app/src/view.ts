@@ -127,7 +127,7 @@ function cell(b: BotView, span: number, ctx: Ctx): string {
       pulses += `<div class="pulse" style="left:${cx - 1.5}px;top:${pcy - 1.5}px;--dx:${sx - cx}px;--dy:${sy - pcy}px;animation-delay:${0.3 * i}s"></div>`;
     const S = 28;
     minis +=
-      `<div class="sub${spawn ? " spawn-once" : ""}" data-id="${esc(sub.id)}" style="left:${sx - S / 2}px;top:${sy - S / 2}px;${delay}">${character(b.sprite, S, sub.state)}</div>` +
+      `<div class="sub${spawn ? " spawn-once" : ""}" data-id="${esc(sub.id)}" data-tauri-drag-region="false" style="left:${sx - S / 2}px;top:${sy - S / 2}px;${delay}">${character(b.sprite, S, sub.state)}</div>` +
       `<div class="sublab${spawn ? " spawn-once-lab" : ""}" style="left:${sx - 34}px;top:${sy + S / 2 + 5 + (sub.state === "working" ? 5 : 0)}px;${delay}">` +
       `<span>${esc(displayName(sub))}</span><span class="dim">${k(sub.tokens.total)}</span></div>`;
   });
@@ -140,7 +140,7 @@ function cell(b: BotView, span: number, ctx: Ctx): string {
   ].filter(Boolean).join(" · ");
 
   return (
-    `<div class="cell${st === "error" ? " cell-err" : ""}" data-id="${esc(b.lead.id)}" style="grid-column:span ${span};height:${g.h}px">` +
+    `<div class="cell${st === "error" ? " cell-err" : ""}" data-id="${esc(b.lead.id)}" data-tauri-drag-region="false" style="grid-column:span ${span};height:${g.h}px">` +
     `<svg class="tethers" width="${W}" height="${g.h}">${tethers}</svg>${pulses}` +
     `<div class="parent" style="left:${cx - g.S / 2}px;top:${g.top}px">${character(b.sprite, g.S, st)}</div>` +
     minis +
@@ -256,7 +256,7 @@ function agentRows(title: string, list: Agent[], sprite: Sprite, label: (a: Agen
     list
       .map(
         (a) =>
-          `<div class="row" data-id="${esc(a.id)}"><span class="rowspr">${character(sprite, 18, a.state, "", false)}</span>` +
+          `<div class="row" data-id="${esc(a.id)}" data-tauri-drag-region="false"><span class="rowspr">${character(sprite, 18, a.state, "", false)}</span>` +
           `<span class="rowname ell">${esc(label(a))}</span>${tag(a.state, sprite.color, true)}<span class="flex"></span><b>${k(a.tokens.total)}</b></div>`,
       )
       .join("")
@@ -343,7 +343,8 @@ export function offlineView(snap: FeedSnapshot): Sections {
   };
 }
 
-export function settingsView(snap: FeedSnapshot, servers: string[], error: string): Sections {
+export function settingsView(snap: FeedSnapshot, servers: string[], error: string, launchAtLogin: boolean): Sections {
+  const pressed = launchAtLogin ? "true" : "false";
   return {
     top: topbar(snap, true),
     // Separate sections so feed updates never reset the textarea while it's being edited.
@@ -351,6 +352,9 @@ export function settingsView(snap: FeedSnapshot, servers: string[], error: strin
       `<div class="settings"><div class="sechead"><span class="px">SERVERS</span><span class="dim small">one URL per line · merged into one view</span></div>` +
       `<textarea id="servers" spellcheck="false" rows="4">${esc(servers.join("\n"))}</textarea></div>`,
     error: `<div class="settings err small">${esc(error)}</div>`,
+    login:
+      `<div class="settings"><div class="sechead"><span class="px">STARTUP</span></div>` +
+      `<button type="button" class="recent${launchAtLogin ? " on" : ""}" data-act="login" data-tauri-drag-region="false" aria-pressed="${pressed}">LAUNCH AT LOGIN</button></div>`,
     status:
       `<div class="settings"><div class="buttons"><button class="btn" data-act="save">SAVE</button></div>` +
       `<div class="sechead"><span class="px">STATUS</span></div>` +

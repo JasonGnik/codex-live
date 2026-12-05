@@ -48,3 +48,4 @@ Each feature file starts with an H1 and one paragraph of user-visible behavior, 
 - [Servers](./servers.md) covers two server URLs merged into one playground, with each agent tagged by its host.
 - [Builds](./builds.md) covers the three-OS test matrix and the tag bundles for the server and the popup.
 - [Active agents](./active.md) covers the active-only playground, the empty state, and the show-recent toggle.
+- [Floating widget](./widget.md) covers auto-open, drag, the charm, the saved position, the full-screen panel policy, the transparent egg, and launch at login.
