@@ -27,6 +27,10 @@ if [[ ! -d $GROKAGATCHI_STATE ]]; then
   exit 0
 fi
 
+if ! state_is_ours; then
+  die "refusing to remove ${GROKAGATCHI_STATE}; no install marker from this script"
+fi
+
 load_env || true
 
 if [[ ${TUNNEL:-0} == 1 && -n ${TAILSCALE_BIN:-} && -S ${TS_SOCKET:-/nonexistent} ]]; then

@@ -15,7 +15,12 @@ The server is `codex-live-server`. It is read-only. It binds `127.0.0.1:8787` an
 
 ## Steps
 
-1. Confirm you are on the Linux computer where the agents run. `curl`, `python3`, and `tar` need to be on `PATH`. Rust is not required when a release binary exists.
+1. Confirm you are on the Linux computer where the agents run. `git`, `curl`, `python3`, and `tar` need to be on `PATH`. Rust is not required once a `v*` release exists. Until that tag is published, the script builds from source and needs Rust 1.85 or newer. Install it with rustup, then re-run:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
 2. Clone the repo if you are not already in it:
 
 ```bash
@@ -54,13 +59,13 @@ RELAY_TO_HUMAN tailnet_url https://<host>.<tailnet>.ts.net
 
 `account=` is the Tailscale login name for this server. `tailnet=` is the tailnet name. Neither line is a key. Compare them with the account in the Tailscale menu on the laptop. `bash scripts/status.sh` prints the same lines.
 
-5. If you got a `login_url`, send it to the human and wait. They open it once in a browser. Then run:
+5. If you got a `login_url`, send it to the human and wait. They open it once, themselves. It is a one-time bearer link: anyone who opens it can attach this server to that tailnet, so they must not forward it. Then run:
 
 ```bash
 bash scripts/status.sh
 ```
 
-Repeat until `tunnel=online` and a `tailnet_url` line is present. Give the human a minute after they say they finished. The watchdog applies serve within about 15 seconds of the node coming online. If `tunnel=online` and there is still no `tailnet_url`, run `bash scripts/install-server.sh` once more and read stdout again.
+Repeat until `tunnel=online` and a `tailnet_url` line is present. Give the human a minute after they say they finished. The watchdog applies serve within about 15 seconds of the node coming online. If `tunnel=online` and there is still no `tailnet_url`, run `bash scripts/install-server.sh` once more and read stdout again. On a brand-new tailnet, Serve and HTTPS certificates may still be off. The human turns both on in the Tailscale admin console. HTTPS certificates are at https://login.tailscale.com/admin/dns . Then run the install again.
 
 6. Send the human the message in [Relay to the user](#relay-to-the-user). The app download is not printed by the script. You always include it.
 
@@ -73,6 +78,7 @@ Useful flags, all optional:
 | `--state-dir DIR` | State directory. Default `~/.grokagatchi`. |
 | `--version vX.Y.Z` | Download that tag instead of the latest release. |
 | `--force-reauth` | Run `tailscale up --force-reauth` on this userspace daemon even when the node is already logged in, and print a new login URL. Use it when the server is on a different account than the laptop. |
+| `--tunnel` | Start Tailscale on a machine whose last run saved `--no-tunnel`. A plain rerun keeps the tunnel off and says so. |
 
 `scripts/status.sh` only reads. `scripts/uninstall.sh` stops the processes and deletes `~/.grokagatchi`. It does not delete `~/.codex` or the repo. Running uninstall twice is fine.
 
@@ -91,6 +97,8 @@ Install Tailscale on the laptop where you will use Grokagatchi. Download it from
 Sign in.
 
 Open this one-time link so the server joins your tailnet: `<login_url>`
+
+Open it yourself. Do not forward it. It is a bearer link, and anyone who opens it can attach the server to that tailnet.
 
 Use the same Tailscale account you just signed the laptop into. People often have more than one Google or GitHub account, and each one is its own tailnet. Open the Tailscale menu on the laptop and read the account shown there. It has to match the server. The server is logged in as `<account>` on the tailnet `<tailnet>`.
 
@@ -162,17 +170,17 @@ The app shows `server speaks schema vN, this app expects vM` when the server and
 
 ### Port in use
 
-If something else is already bound to `127.0.0.1:8787`, the script stops and says so. It does not kill that process. Re-run with a different loopback port:
+A first run that finds `127.0.0.1:8787` already taken stops and leaves that process alone. Re-run with a different loopback port:
 
 ```bash
 bash scripts/install-server.sh --bind 127.0.0.1:8799
 ```
 
-The address has to stay on `127.0.0.1`. The tailnet hostname stays the same. Serve is updated to the new port.
+The address has to stay on `127.0.0.1`. The tailnet URL does not change. It is still `https://<host>.<tailnet>.ts.net` with no port in it. Serve is updated so that hostname forwards to the new loopback port. The tailnet hostname stays the one from `--hostname`.
 
 ### No release binary
 
-If no `v*` tag has been published yet, the script builds with `cargo` (Rust 1.85 or newer) instead of downloading. Publishing binaries is a tag push, described in the repo README's release section. Do not invent a tag yourself unless the human asked you to publish a release.
+If no `v*` tag has been published yet, the script builds with `cargo` (Rust 1.85 or newer) instead of downloading. Install Rust with `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh` when `cargo` is missing. Publishing binaries is a tag push, described in the README section [Releases](../README.md#releases). Do not invent a tag yourself unless the human asked you to publish a release.
 
 ## How the script decides
 

@@ -27,6 +27,36 @@ env_file() {
   printf '%s/env' "$GROKAGATCHI_STATE"
 }
 
+install_marker() {
+  printf '%s/install-marker' "$GROKAGATCHI_STATE"
+}
+
+write_install_marker() {
+  local file
+  file=$(install_marker)
+  if [[ -f $file ]] && [[ $(tr -d '[:space:]' < "$file") == grokagatchi ]]; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$file")"
+  printf 'grokagatchi\n' > "$file"
+  chmod 644 "$file"
+}
+
+# True only for a directory this installer created. / and $HOME never qualify.
+state_is_ours() {
+  local real home_real marker envf recorded
+  real=$(readlink -f "$GROKAGATCHI_STATE" 2>/dev/null || true)
+  home_real=$(readlink -f "${HOME:-}" 2>/dev/null || true)
+  [[ -n $real && $real != / ]] || return 1
+  [[ -z $home_real || $real != "$home_real" ]] || return 1
+  marker=$(install_marker)
+  envf=$(env_file)
+  [[ -f $marker && -f $envf ]] || return 1
+  [[ $(tr -d '[:space:]' < "$marker") == grokagatchi ]] || return 1
+  recorded=$(printf '%q' "$GROKAGATCHI_STATE")
+  grep -F -q -- "GROKAGATCHI_STATE=${recorded}" "$envf"
+}
+
 pid_file() {
   printf '%s/run/%s.pid' "$GROKAGATCHI_STATE" "$1"
 }
@@ -56,6 +86,23 @@ pid_cmdline_has() {
   local cmd
   cmd=$(pid_cmdline "$pid" 2>/dev/null || true)
   [[ -n $cmd && $cmd == *"$needle"* ]]
+}
+
+# A process belongs to this install when its executable or its command line
+# sits inside "$GROKAGATCHI_STATE/". A sibling such as state2 or
+# ~/.grokagatchi-old must not match.
+pid_under_state() {
+  local pid=$1
+  local state exe cmd
+  state=${GROKAGATCHI_STATE%/}
+  [[ -n $state && -n $pid && -d /proc/$pid ]] || return 1
+  exe=$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)
+  exe=${exe%" (deleted)"}
+  if [[ -n $exe && $exe == "$state/"* ]]; then
+    return 0
+  fi
+  cmd=$(pid_cmdline "$pid" 2>/dev/null || true)
+  [[ -n $cmd && $cmd == *"$state/"* ]]
 }
 
 pid_is_exe() {
@@ -125,7 +172,7 @@ stop_pid() {
 
 stop_ours() {
   local pid=$1
-  if pid_alive "$pid" && pid_cmdline_has "$pid" "$GROKAGATCHI_STATE"; then
+  if pid_under_state "$pid"; then
     stop_pid "$pid"
   fi
 }
@@ -278,15 +325,26 @@ serve_points_at() {
   printf '%s\n' "$status" | grep -F -q -- "$want"
 }
 
+tighten_tailscale_socket() {
+  local mode
+  [[ -S ${TS_SOCKET:-} ]] || return 0
+  mode=$(stat -c %a "$TS_SOCKET" 2>/dev/null || true)
+  [[ $mode == 600 ]] && return 0
+  chmod 600 "$TS_SOCKET" 2>/dev/null || true
+}
+
 apply_serve() {
   local want=$1
+  local log
   if serve_points_at "$want"; then
     return 0
   fi
+  log="${GROKAGATCHI_STATE}/log/tailscale-serve.log"
+  mkdir -p "$(dirname "$log")"
   if command -v timeout >/dev/null 2>&1; then
-    timeout 20 "$TAILSCALE_BIN" --socket="$TS_SOCKET" serve --bg "$want"
+    timeout 20 "$TAILSCALE_BIN" --socket="$TS_SOCKET" serve --bg "$want" >>"$log" 2>&1
   else
-    "$TAILSCALE_BIN" --socket="$TS_SOCKET" serve --bg "$want"
+    "$TAILSCALE_BIN" --socket="$TS_SOCKET" serve --bg "$want" >>"$log" 2>&1
   fi
 }
 

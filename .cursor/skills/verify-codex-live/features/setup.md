@@ -20,7 +20,7 @@ Preconditions:
 - `node .cursor/skills/verify-codex-live/verify.mjs launch --server binary --sample fixtures`
 - The script and workflow files are in the repo. This check does not start Tailscale and does not bind a port.
 
-- **Install.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive setup`. `scripts/platform.sh` is the only file that calls `uname`. `scripts/install-server.sh` accepts `--no-tunnel` and `--force-reauth`, builds with cargo when no release asset exists, and the runtime starts userspace tailscaled plus `serve --bg`. Status reads the Tailscale `LoginName` and prints `account=`. `.github/workflows/ci.yml` runs `scripts/smoke-install.sh` in `ubuntu:24.04`. `.github/workflows/release.yml` builds `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` and stages `codex-live-server-<target>`.
+- **Install.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive setup`. `scripts/platform.sh` is the only file that calls `uname`. `scripts/install-server.sh` accepts `--no-tunnel`, `--tunnel`, and `--force-reauth`, checks `python3` and `tar` before it starts a server, and builds with cargo when no release asset exists. The runtime starts userspace tailscaled plus `serve --bg`, and that serve output stays off stdout. Status reads the Tailscale `LoginName` and prints `account=`. `stop_ours` matches `"$STATE/"` or the executable path. Uninstall deletes a directory only when this install's marker is present. Downloads use `curl -fsSL`. `.github/workflows/ci.yml` runs `scripts/smoke-install.sh` in `ubuntu:24.04`. `.github/workflows/release.yml` builds `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` and stages `codex-live-server-<target>`.
 
 ## Gotchas
 

@@ -14,7 +14,7 @@ On the computer where your agents run, send this to your Grok Bot, or to any cod
 Set up Grokagatchi for me: follow https://github.com/JasonGnik/grokagatchi/blob/main/docs/SETUP-FOR-AGENTS.md and send me the links it tells you to.
 ```
 
-The agent installs the server and starts a private Tailscale address. It then walks you through Tailscale on your laptop: install it, sign in, open the one-time login for the server with that same account, and paste the tailnet URL into the app (Settings, then Advanced, then Test). You do not install Rust, and the port stays off the public internet. The manual steps are below if you want to do it yourself.
+The agent installs the server and starts a private Tailscale address. It then walks you through Tailscale on your laptop: install it, sign in, open the one-time login for the server with that same account, and paste the tailnet URL into the app (Settings, then Advanced, then Test). Open that login link yourself and do not forward it. It is a one-time bearer link. Until a `v*` release exists, the bot builds the server from source and needs Rust 1.85 or newer (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`). The port stays off the public internet. The manual steps are below if you want to do it yourself.
 
 ## Five minutes on a Grok Bot computer
 
@@ -63,13 +63,17 @@ Put Access on the hostname before you rely on it. The popup then uses that `http
 
 The desktop app is a frameless transparent window shaped like the shell. Lemon Pop is the default. Smoke and Pearl are the other two, and each one is the same LCD with a different shell drawing and color tokens. It opens on launch, stays above other windows, and on macOS it is an NSPanel on every Space, including over a full-screen app (`canJoinAllSpaces | stationary | fullScreenAuxiliary`, status window level). There is no Dock icon. Drag the shell. The nub or the keychain ring collapses it to a 72×92 charm; click the charm to open the shell. The tray icon still shows, hides, and quits, and it does not move the window. Launch at login is on until you turn it off in settings.
 
-Button A moves to the next bot or item. Button B opens a bot, goes back, or changes the selected settings value. Button C cycles Main, Nap zone, Log, and Settings. Hold C to return to Main. Friends is a reserved page and is not shown. The main screen lists up to three awake bots plus a nap strip. The nap zone lists every bot that is not awake. An empty phrase, step list, attention value, or start time is left off the LCD.
+Button A moves to the next bot or item. Button B opens a bot, goes back, or changes the selected settings value. Button C cycles Main, Sleeping, Friends, and Settings. Hold C to return to Main. Friends is shown and stays locked until GitHub is connected. The activity log sits under a bot and is not a stop on that cycle. The main screen lists the awake bots. Sleeping lists every bot that is not awake. An empty phrase, step list, attention value, or start time is left off the LCD.
 
 The window remembers its logical position and whether it was the shell or the charm in `window.json`, next to the server list. `settings.json` stores the shell id, the bot-to-character map, and the notification toggle. The shell record in `app/src/shell.ts` is an id, an SVG body, and color tokens. The window is sized to whichever of the shell (400×500) or the charm (72×92) is showing, so the corners outside the drawing stay transparent.
 
 It does not talk to the agents. It subscribes to one or more codex-live servers and merges them. Each row shows the provider. When two servers are connected, the footer shows the host each feed came from (a Grok Bot box plus a laptop, for example).
 
-The widget asks for the full 24-hour window (`/events?delta=true`) so the nap zone can list sleepers. The main LCD stays awake-only. `GET /summary?active=true` still returns the active set: a process that is alive, a session updated within 120 seconds (`ACTIVE_SECS`), or a sub-agent of an active parent. The weekly limit stays in the header either way. When nothing is awake the LCD says "No bots working right now".
+The server list starts empty. On a first run the app asks you to paste your server URL. Open Settings, then Advanced, paste the tailnet URL, press Save, then Test. The app stores that list in the OS config directory (`dirs`), for example `~/Library/Application Support/dev.jasongnik.grokagatchi/config.json` on macOS.
+
+The widget asks for the full 24-hour window (`/events?delta=true`) so Sleeping can list sleepers. The main LCD stays awake-only. `GET /summary?active=true` still returns the active set: a process that is alive, a session updated within 120 seconds (`ACTIVE_SECS`), or a sub-agent of an active parent. The weekly limit stays in the header either way. When nothing is awake the LCD says "No bots working right now".
+
+## Releases
 
 Tag releases (`.github/workflows/release.yml`) publish unsigned builds:
 
@@ -88,8 +92,6 @@ macOS will refuse an unsigned app from the internet until you right-click it, ch
 ```bash
 xattr -dr com.apple.quarantine "/Applications/Grokagatchi.app"
 ```
-
-On the Settings page, list every server URL, one per line. The default is `https://codex-live-box.tail380a71.ts.net`. The app stores that list in the OS config directory (`dirs`), for example `~/Library/Application Support/dev.jasongnik.grokagatchi/config.json` on macOS.
 
 ## Bot names
 

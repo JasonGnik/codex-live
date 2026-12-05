@@ -1257,11 +1257,37 @@ function checkSetup(ctx) {
   if (!body.includes("userspace-networking")) throw new Error("setup scripts do not start userspace tailscaled");
   if (!body.includes("serve --bg")) throw new Error("setup scripts do not configure tailnet serve");
   if (!install.includes("--force-reauth")) throw new Error("install-server.sh cannot force a new tailscale login");
+  if (!install.includes("--tunnel) TUNNEL=1; TUNNEL_SET=1")) {
+    throw new Error("install-server.sh cannot turn a saved --no-tunnel back on");
+  }
+  const pyAt = install.indexOf("require_python");
+  const tarAt = install.indexOf("tar is required");
+  const serverAt = install.lastIndexOf("ensure_server");
+  if (pyAt < 0 || tarAt < 0 || pyAt > serverAt || tarAt > serverAt) {
+    throw new Error("python3 and tar are checked after the server starts");
+  }
+  if (/curl -fL(\s|$)/.test(install)) throw new Error("curl progress meter can land on stderr");
+  if (!install.includes("curl -fsSL")) throw new Error("downloads are not silent");
   if (!runtime.includes("LoginName") || !runtime.includes("account=")) {
     throw new Error("status does not print the Tailscale login name");
   }
   if (runtime.includes("PublicKey") || runtime.includes("NodeKey")) {
     throw new Error("status script names a tailscale key");
+  }
+  const stopFn = runtime.slice(runtime.indexOf("stop_ours()"), runtime.indexOf("health_body("));
+  if (!stopFn.includes("pid_under_state") || stopFn.includes("pid_cmdline_has") || !runtime.includes('"$state/"*')) {
+    throw new Error("stop_ours matches the state directory as a substring");
+  }
+  if (!runtime.includes("tailscale-serve.log") || !runtime.includes('serve --bg "$want" >>"$log" 2>&1')) {
+    throw new Error("tailscale serve notices can land on the status channel");
+  }
+  if (!runtime.includes("chmod 600")) throw new Error("tailscale socket is left world-writable");
+  const uninstall = fs.readFileSync(path.join(scripts, "uninstall.sh"), "utf8");
+  if (!uninstall.includes("state_is_ours") || !uninstall.includes("refusing to remove")) {
+    throw new Error("uninstall can remove a directory that is not this install");
+  }
+  if (uninstall.indexOf("state_is_ours") > uninstall.indexOf('rm -rf "$GROKAGATCHI_STATE"')) {
+    throw new Error("uninstall deletes before it checks the marker");
   }
   const setupDoc = fs.readFileSync(path.join(repo, "docs", "SETUP-FOR-AGENTS.md"), "utf8");
   if (!setupDoc.includes("## Relay to the user")) throw new Error("setup doc has no Relay to the user section");
@@ -1269,6 +1295,9 @@ function checkSetup(ctx) {
   const smoke = fs.readFileSync(path.join(scripts, "smoke-install.sh"), "utf8");
   if (!smoke.includes("install-server.sh") || !smoke.includes("--no-tunnel")) {
     throw new Error("smoke-install.sh does not run install-server.sh --no-tunnel");
+  }
+  for (const phrase of ["python3 is required", "pass --tunnel", "refusing to remove", "pid_under_state", "tighten_tailscale_socket"]) {
+    if (!smoke.includes(phrase)) throw new Error(`smoke-install.sh does not check ${phrase}`);
   }
   const ci = fs.readFileSync(path.join(repo, ".github", "workflows", "ci.yml"), "utf8");
   if (!ci.includes("scripts/smoke-install.sh") || !ci.includes("ubuntu:24.04")) {

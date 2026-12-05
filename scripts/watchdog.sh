@@ -23,6 +23,7 @@ while true; do
   if [[ ${TUNNEL:-0} != 1 ]]; then
     continue
   fi
+  tighten_tailscale_socket
   pid=$(read_pid tailscaled)
   if ! pid_alive "$pid" || ! pid_is_exe "$pid" "$TAILSCALED_BIN"; then
     say "watchdog: starting tailscaled"

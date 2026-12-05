@@ -177,6 +177,128 @@ if grep -q '^account=' "${HOME}/status.out"; then
   printf 'smoke: --no-tunnel printed an account\n' >&2
   exit 1
 fi
+[[ -f ${state}/install-marker ]]
+grep -q '^grokagatchi$' "${state}/install-marker"
+
+# A later plain run must keep the saved --no-tunnel and say how to turn it on.
+bash "$ROOT/scripts/install-server.sh" >"${HOME}/plain.out" 2>"${HOME}/plain.err"
+grep -q 'tunnel=skipped' "${HOME}/plain.out"
+grep -q 'pass --tunnel' "${HOME}/plain.err"
+[[ $pid1 == "$(tr -cd '0-9' < "${state}/run/server.pid")" ]]
+if grep -q 'pkgs.tailscale.com' "${HOME}/plain.err"; then
+  printf 'smoke: plain rerun tried to start tailscale\n' >&2
+  exit 1
+fi
+[[ ! -e ${state}/run/tailscaled.pid ]]
+
+# Missing python3 must fail before a server exists. The rest of PATH stays,
+# so the script can still find dirname and the other tools it uses first.
+nopy="${HOME}/nopy-bin"
+mkdir -p "$nopy"
+shopt -s nullglob
+for bin in /bin/* /usr/bin/*; do
+  name=${bin##*/}
+  case "$name" in
+    python*|pip*) continue ;;
+  esac
+  [[ -e $nopy/$name ]] && continue
+  ln -s "$bin" "$nopy/$name"
+done
+shopt -u nullglob
+if PATH="$nopy" command -v python3 >/dev/null 2>&1; then
+  printf 'smoke: python3 is still on the stripped PATH\n' >&2
+  exit 1
+fi
+nopy_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+nopy_state="${HOME}/nopy-state"
+set +e
+PATH="$nopy" /usr/bin/bash "$ROOT/scripts/install-server.sh" \
+  --state-dir "$nopy_state" \
+  --bind "127.0.0.1:${nopy_port}" \
+  --release-base "http://127.0.0.1:${release_port}" \
+  >"${HOME}/nopy.out" 2>"${HOME}/nopy.err"
+code=$?
+set -e
+[[ $code -ne 0 ]]
+grep -q 'python3 is required' "${HOME}/nopy.err"
+[[ ! -e $nopy_state ]]
+if curl -fsS --max-time 1 "http://127.0.0.1:${nopy_port}/health" >/dev/null 2>&1; then
+  printf 'smoke: missing python3 left a server running\n' >&2
+  exit 1
+fi
+
+# --tunnel overrides the saved skip. A curl that cannot fetch Tailscale must
+# not start tailscaled, and the server that is already healthy stays up.
+mkdir -p "${HOME}/fakebin"
+cat > "${HOME}/fakebin/curl" << 'EOF'
+#!/bin/bash
+for arg in "$@"; do
+  case "$arg" in
+    *pkgs.tailscale.com*|*tailscale*.tgz)
+      printf 'smoke-curl blocked %s\n' "$arg" >&2
+      exit 1
+      ;;
+  esac
+done
+exec /usr/bin/curl "$@"
+EOF
+chmod +x "${HOME}/fakebin/curl"
+set +e
+PATH="${HOME}/fakebin:${PATH}" bash "$ROOT/scripts/install-server.sh" --tunnel \
+  --bind "127.0.0.1:${server_port}" \
+  --release-base "http://127.0.0.1:${release_port}" \
+  >"${HOME}/tunnel.out" 2>"${HOME}/tunnel.err"
+code=$?
+set -e
+[[ $code -ne 0 ]]
+grep -q 'could not download tailscale' "${HOME}/tunnel.err"
+grep -q '^TUNNEL=1$' "${state}/env"
+[[ $pid1 == "$(tr -cd '0-9' < "${state}/run/server.pid")" ]]
+curl -fsS "http://127.0.0.1:${server_port}/health" | grep -q '"ok":true'
+[[ ! -e ${state}/run/tailscaled.pid ]]
+
+# Sibling directories and a command line that merely mentions the state path
+# are not this install. The real server and watchdog are.
+mkdir -p "${state}-old" "${state}2"
+printf '#!/bin/bash\nsleep 120\n' > "${state}-old/hold.sh"
+printf '#!/bin/bash\nsleep 120\n' > "${state}2/hold.sh"
+chmod +x "${state}-old/hold.sh" "${state}2/hold.sh"
+"${state}-old/hold.sh" &
+old_pid=$!
+"${state}2/hold.sh" &
+sib_pid=$!
+bash -c "sleep 120 # ${state}" &
+mention_pid=$!
+set +e
+/usr/bin/bash -c '
+  source "$1"
+  export GROKAGATCHI_STATE="$2"
+  pid_under_state "$3" && exit 10
+  pid_under_state "$4" && exit 11
+  pid_under_state "$5" && exit 12
+  pid_under_state "$6" || exit 13
+  pid_under_state "$7" || exit 14
+' _ "$ROOT/scripts/runtime.sh" "$state" "$old_pid" "$sib_pid" "$mention_pid" "$pid1" "$wd1"
+code=$?
+set -e
+kill "$old_pid" "$sib_pid" "$mention_pid" 2>/dev/null || true
+wait "$old_pid" "$sib_pid" "$mention_pid" 2>/dev/null || true
+[[ $code -eq 0 ]]
+
+sock="${HOME}/sockdir/tailscaled.sock"
+mkdir -p "${HOME}/sockdir"
+python3 -c 'import os, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+os.chmod(sys.argv[1], 0o777)
+' "$sock"
+[[ $(stat -c %a "$sock") == 777 ]]
+/usr/bin/bash -c '
+  source "$1"
+  TS_SOCKET="$2"
+  tighten_tailscale_socket
+' _ "$ROOT/scripts/runtime.sh" "$sock"
+[[ $(stat -c %a "$sock") == 600 ]]
 
 set +e
 bash "$ROOT/scripts/install-server.sh" --no-tunnel --bind "0.0.0.0:${server_port}" >"${HOME}/bad.out" 2>"${HOME}/bad.err"
@@ -186,6 +308,33 @@ set -e
 grep -q 'refusing bind' "${HOME}/bad.err"
 [[ $pid1 == "$(tr -cd '0-9' < "${state}/run/server.pid")" ]]
 curl -fsS "http://127.0.0.1:${server_port}/health" | grep -q '"ok":true'
+
+mkdir -p "${HOME}/foreign"
+printf 'GROKAGATCHI_STATE=%s\nBIND=127.0.0.1:1\nTUNNEL=0\n' "${HOME}/foreign" > "${HOME}/foreign/env"
+set +e
+bash "$ROOT/scripts/uninstall.sh" --state-dir "${HOME}/foreign" >"${HOME}/foreign.out" 2>"${HOME}/foreign.err"
+code=$?
+set -e
+[[ $code -ne 0 ]]
+grep -q 'refusing to remove' "${HOME}/foreign.err"
+[[ -f ${HOME}/foreign/env ]]
+
+set +e
+bash "$ROOT/scripts/uninstall.sh" --state-dir "$HOME" >"${HOME}/home.out" 2>"${HOME}/home.err"
+code=$?
+set -e
+[[ $code -ne 0 ]]
+grep -q 'refusing to remove' "${HOME}/home.err"
+[[ -f ${HOME}/.codex/keep ]]
+[[ -d $state ]]
+
+set +e
+bash "$ROOT/scripts/uninstall.sh" --state-dir / >"${HOME}/root.out" 2>"${HOME}/root.err"
+code=$?
+set -e
+[[ $code -ne 0 ]]
+grep -q 'refusing to remove' "${HOME}/root.err"
+[[ -d /usr ]]
 
 bash "$ROOT/scripts/uninstall.sh"
 [[ ! -d $state ]]

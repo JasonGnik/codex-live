@@ -50,6 +50,7 @@ usage() {
 usage: scripts/install-server.sh [options]
 
   --no-tunnel       start the server and the watchdog, skip Tailscale
+  --tunnel          start Tailscale even when an earlier run saved --no-tunnel
   --hostname NAME   tailnet machine name (default grokagatchi)
   --bind ADDR       loopback address (default 127.0.0.1:8787)
   --state-dir DIR   install state (default ~/.grokagatchi)
@@ -84,6 +85,7 @@ WORKSPACE_SET=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-tunnel) TUNNEL=0; TUNNEL_SET=1; shift ;;
+    --tunnel) TUNNEL=1; TUNNEL_SET=1; shift ;;
     --update) UPDATE=1; shift ;;
     --force-reauth) FORCE_REAUTH=1; shift ;;
     --hostname)
@@ -193,6 +195,10 @@ normalize_bind "$BIND"
 HOSTNAME=$(sanitize_hostname "$HOSTNAME")
 detect_platform
 require_curl
+if [[ $TUNNEL -eq 1 ]]; then
+  require_python
+  command -v tar >/dev/null 2>&1 || die "tar is required to unpack tailscale"
+fi
 
 SERVER_BIN="${GROKAGATCHI_STATE}/bin/codex-live-server${GROK_BIN_EXT}"
 TAILSCALE_BIN="${GROKAGATCHI_STATE}/bin/tailscale"
@@ -229,7 +235,7 @@ ensure_binary() {
   url=$(release_url)
   tmp=$(mktemp)
   say "downloading ${url}"
-  if curl -fL --retry 3 --retry-delay 1 --max-time 120 -o "$tmp" "$url"; then
+  if curl -fsSL --retry 3 --retry-delay 1 --max-time 120 -o "$tmp" "$url"; then
     chmod 755 "$tmp"
     if "$tmp" --version >/dev/null 2>&1; then
       mv "$tmp" "$SERVER_BIN"
@@ -273,7 +279,7 @@ ensure_server() {
     fi
     die "port ${BIND} is already in use by another process. Leave it, or re-run with --bind 127.0.0.1:<other>."
   fi
-  if [[ -n $listener ]] && ! pid_cmdline_has "$listener" "$GROKAGATCHI_STATE"; then
+  if [[ -n $listener ]] && ! pid_under_state "$listener"; then
     die "port ${BIND} is already in use by another process. Leave it, or re-run with --bind 127.0.0.1:<other>."
   fi
   if [[ -n $listener ]]; then
@@ -300,12 +306,11 @@ ensure_tailscale_bins() {
     say "tailscale binaries already installed"
     return 0
   fi
-  command -v tar >/dev/null 2>&1 || die "tar is required to unpack tailscale"
   local url tmp bin daemon
   url="https://pkgs.tailscale.com/stable/tailscale_latest_${GROK_TS_ARCH}.tgz"
   tmp=$(mktemp -d)
   say "downloading ${url}"
-  curl -fL --retry 3 --retry-delay 1 --max-time 180 -o "${tmp}/tailscale.tgz" "$url" \
+  curl -fsSL --retry 3 --retry-delay 1 --max-time 180 -o "${tmp}/tailscale.tgz" "$url" \
     || die "could not download tailscale"
   tar -xzf "${tmp}/tailscale.tgz" -C "$tmp"
   bin=$(find "$tmp" -type f -name tailscale -print -quit)
@@ -333,6 +338,7 @@ ensure_tailscaled() {
   local pid
   pid=$(read_pid tailscaled)
   if pid_alive "$pid" && pid_is_exe "$pid" "$TAILSCALED_BIN" && read_tailscale; then
+    tighten_tailscale_socket
     say "tailscaled already running"
     return 0
   fi
@@ -343,6 +349,7 @@ ensure_tailscaled() {
   say "starting tailscaled (userspace)"
   start_tailscaled
   wait_tailscale || die "tailscaled did not open its socket"
+  tighten_tailscale_socket
 }
 
 login_url_from_file() {
@@ -433,15 +440,19 @@ ensure_watchdog() {
 }
 
 write_env_if_changed
+write_install_marker
 ensure_binary
 ensure_server
 if [[ $TUNNEL -eq 1 ]]; then
-  require_python
   ensure_tailscale_bins
   ensure_tailscaled
   ensure_login_and_serve
 else
-  say "tunnel skipped"
+  if [[ $TUNNEL_SET -eq 0 ]]; then
+    say "tunnel skipped; pass --tunnel to start Tailscale on a later run"
+  else
+    say "tunnel skipped"
+  fi
 fi
 ensure_watchdog
 print_status
