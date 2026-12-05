@@ -166,11 +166,6 @@ function logPageCount(snap: FeedSnapshot | undefined, input: ScreenInput): numbe
   return Math.max(1, Math.ceil(mappedLog(agent).length / LOG_DEVICE));
 }
 
-function friendsUnlocked(snap: FeedSnapshot): boolean {
-  const extra = snap.summary as unknown as { github?: { connected?: boolean } } | null;
-  return extra?.github?.connected === true;
-}
-
 function alertHtml(agent: Agent, _acked: ReadonlySet<string>): string {
   const kind: keyof typeof ALERT | "" =
     agent.attention === "needs_you"
@@ -704,23 +699,6 @@ function sleepingView(snap: FeedSnapshot, input: ScreenInput, hint: string): { m
       foot: footer(hint, "sleeping"),
     },
   };
-}
-
-function lockIcon(): string {
-  const rows = ["....KKKK....", "...KggggK...", "..Kg....gK..", "..Kg....gK..", "..Kg....gK..", ".KKKKKKKKKK.", ".KWWWWWWWWK.", ".KWWWKKWWWK.", ".KWWWKKWWWK.", ".KWWWWWWWWK.", ".KWWWWWWWWK.", ".KKKKKKKKKK."];
-  const pal: Record<string, string> = { K: "#05040a", g: "#a9b1c2", W: "#f4f1e8" };
-  const rects = rows
-    .flatMap((row, y) => [...row].map((ch, x) => (ch === "." ? "" : `<rect x="${x}" y="${y}" width="1" height="1" fill="${pal[ch]}"/>`)))
-    .join("");
-  return `<svg width="40" height="40" viewBox="0 0 12 12" shape-rendering="crispEdges" role="img" aria-label="Locked">${rects}</svg>`;
-}
-
-function githubMark(): string {
-  const rows = ["....KKKK....", "..KKKKKKKK..", ".KKKKKKKKKK.", ".KK.KKKK.KK.", "KKK......KKK", "KK........KK", "KK........KK", "KKK......KKK", ".KKK....KKK.", ".K.KK..KKKK.", "..KKK..KKK..", "....K..K...."];
-  const rects = rows
-    .flatMap((row, y) => [...row].map((ch, x) => (ch === "K" ? `<rect x="${x}" y="${y}" width="1" height="1"/>` : "")))
-    .join("");
-  return `<svg width="14" height="14" viewBox="0 0 12 12" shape-rendering="crispEdges" fill="#05040a">${rects}</svg>`;
 }
 
 function friendsView(snap: FeedSnapshot, hint: string): { mode: string; sections: Sections } {
