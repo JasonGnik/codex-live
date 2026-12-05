@@ -53,6 +53,7 @@ export type LogKind =
       | "plan"
       | "finish"
     )
+  | "activity"
   | "start"
   | "ask";
 /**
@@ -170,6 +171,10 @@ export interface Agent {
    */
   ended_at?: string | null;
   git_branch?: string | null;
+  /**
+   * Pull request title. The bot page shows it as this agent's goal. Local sessions leave it unset.
+   */
+  goal?: string | null;
   id: string;
   /**
    * ISO-8601 UTC of the newest of: last rollout event, rollout mtime, DB updated_at.

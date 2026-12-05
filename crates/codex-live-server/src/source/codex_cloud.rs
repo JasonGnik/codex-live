@@ -347,6 +347,7 @@ fn map_task(task: &Value, req: &SnapshotRequest) -> Option<Agent> {
         reasoning_effort: None,
         git_branch: None,
         pr_url: None,
+        goal: None,
         agent_path: None,
         depth: 0,
         children: Vec::new(),

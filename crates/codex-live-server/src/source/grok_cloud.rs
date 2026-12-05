@@ -27,16 +27,18 @@
 //!
 //! `plain_activity` is a status phrase (`Running in the cloud`, `Waiting on background work`,
 //! `Opened a pull request`). A short agent name may label the tile. Prompt-like names
-//! and run `result` text are not copied. `recent_log` is one line per run from
-//! `GET /v1/agents/{id}/runs` (at most 10 runs): `Started a run`, `Opened a pull request`,
-//! and a terminal line (`Finished · 14 min`, `Stopped with an error`, `Cancelled`).
-//! The array is newest last, same as a local session, so the log screen shows the
-//! latest run first. Runs are fetched only for ACTIVE agents and agents updated in
-//! the last 24 hours, and the list is cached until `updatedAt` changes.
+//! and run `result` text are not copied. `recent_log` is one row per run, newest last
+//! (the log screen shows the latest run first). The row is the commit subjects pushed
+//! during that run, plus `Finished in 14 min`, `Failed`, `Cancelled`, or `Still running`.
+//! A running row names the current step when the run stream has a tool call (`Editing src/app.ts`,
+//! `Running tests`, `Ran cargo`). Runs are fetched only for ACTIVE agents and agents updated in
+//! the last 24 hours, and the list is cached until `updatedAt` changes. Commit subjects come
+//! from GitHub and are cached per run. The pull request title is `goal`.
 //! Token counts use `tokens.source = rollout` so the current LCD shows this run's
 //! tokens apart from cache. The numbers come from the usage endpoint, not a rollout file.
 
-use super::cloud_http::{self, basic_authorization, CloudGet};
+use super::cloud_activity::{self, CloudRunSummary, CommitPoint, RepoRef, RunOutcome};
+use super::cloud_http::{self, basic_authorization, CloudGet, GithubGet};
 use super::{SessionSource, SnapshotRequest, SourceHealth, SourceSnapshot};
 use crate::time::{iso_from_ms, parse_iso_ms};
 use codex_live_types::{
@@ -65,6 +67,11 @@ pub struct GrokCloudSource {
     poll_ms: i64,
     usage_ms: i64,
     http: Arc<dyn CloudGet>,
+    github: Arc<dyn GithubGet>,
+    /// GitHub bearer token. Never logged and never sent to the Cloud Agents API.
+    github_token: Option<String>,
+    /// `https://api.github.com`, or a loopback stand-in for tests.
+    github_base: String,
     cache: Mutex<Cache>,
 }
 
@@ -79,6 +86,15 @@ struct Cache {
     run_lists: HashMap<String, (i64, Vec<RunView>)>,
     usage: HashMap<String, (i64, Tokens)>,
     logged: Option<String>,
+    /// Safe commit subjects for a finished run. A running run is recomputed from `branch_commits`.
+    run_subjects: HashMap<String, Vec<String>>,
+    /// Latest safe step for a run, and when the stream was read.
+    run_steps: HashMap<String, (i64, String)>,
+    /// Commit subjects for `owner/repo/branch`, and when GitHub was asked.
+    branch_commits: HashMap<String, (i64, Vec<CommitPoint>)>,
+    pr_titles: HashMap<String, String>,
+    /// Do not call GitHub before this instant. Unauthenticated traffic stays near 60/hour.
+    github_not_before_ms: i64,
 }
 
 #[derive(Clone)]
@@ -118,6 +134,9 @@ impl GrokCloudSource {
             poll_ms: poll_ms.max(1_000),
             usage_ms: usage_ms.max(poll_ms.max(1_000)),
             http,
+            github: Arc::new(EmptyGithub),
+            github_token: None,
+            github_base: "https://api.github.com".to_string(),
             cache: Mutex::new(Cache {
                 fetched_at_ms: None,
                 retry_until_ms: 0,
@@ -128,8 +147,31 @@ impl GrokCloudSource {
                 run_lists: HashMap::new(),
                 usage: HashMap::new(),
                 logged: None,
+                run_subjects: HashMap::new(),
+                run_steps: HashMap::new(),
+                branch_commits: HashMap::new(),
+                pr_titles: HashMap::new(),
+                github_not_before_ms: 0,
             }),
         }
+    }
+
+    pub fn with_github(mut self, github: Arc<dyn GithubGet>, token: Option<String>) -> Self {
+        self.github = github;
+        self.github_token = token.filter(|token| !token.trim().is_empty());
+        self
+    }
+
+    pub fn with_github_base(mut self, base: impl Into<String>) -> Self {
+        let base = base.into();
+        let base = base.trim().trim_end_matches('/').to_string();
+        if base == "https://api.github.com"
+            || base.starts_with("http://127.0.0.1:")
+            || base.starts_with("http://localhost:")
+        {
+            self.github_base = base;
+        }
+        self
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
@@ -337,6 +379,36 @@ impl GrokCloudSource {
                 Fetch::Miss => {}
             }
         }
+        let mut subjects = HashMap::new();
+        let mut steps = HashMap::new();
+        let mut titles = HashMap::new();
+        let mut branch_commits = HashMap::new();
+        let mut github_not_before;
+        {
+            let cache = self.lock();
+            subjects.clone_from(&cache.run_subjects);
+            steps.clone_from(&cache.run_steps);
+            titles.clone_from(&cache.pr_titles);
+            branch_commits.clone_from(&cache.branch_commits);
+            github_not_before = cache.github_not_before_ms;
+        }
+        if let Some(wait) = self.fill_activity(
+            now,
+            &auth,
+            &listed_agents,
+            &run_lists,
+            &runs,
+            &mut GithubHold {
+                subjects: &mut subjects,
+                steps: &mut steps,
+                titles: &mut titles,
+                branch_commits: &mut branch_commits,
+                github_not_before: &mut github_not_before,
+            },
+        ) {
+            self.limited(now, wait);
+            return;
+        }
         let agents = listed_agents
             .iter()
             .filter_map(|row| {
@@ -359,7 +431,23 @@ impl GrokCloudSource {
                     }
                 }
                 let tokens = usage.get(&row.id).map(|(_, t)| t.clone());
-                map_one(&item, run.as_ref(), &history, tokens.as_ref(), req)
+                let goal = run
+                    .as_ref()
+                    .and_then(|run| run.pr_url.as_ref())
+                    .and_then(|url| titles.get(url))
+                    .cloned();
+                map_one(
+                    &item,
+                    run.as_ref(),
+                    &history,
+                    tokens.as_ref(),
+                    Shown {
+                        subjects: &subjects,
+                        steps: &steps,
+                        goal,
+                    },
+                    req,
+                )
             })
             .collect();
         let mut cache = self.lock();
@@ -372,6 +460,204 @@ impl GrokCloudSource {
         cache.runs = runs;
         cache.run_lists = run_lists;
         cache.usage = usage;
+        cache.run_subjects = subjects;
+        cache.run_steps = steps;
+        cache.branch_commits = branch_commits;
+        cache.pr_titles = titles;
+        cache.github_not_before_ms = github_not_before;
+    }
+
+    /// Fills commit subjects, the current step, and pull request titles.
+    /// A Cloud Agents `429` returns the wait. GitHub failures only move the quiet backoff.
+    fn fill_activity(
+        &self,
+        now: i64,
+        auth: &str,
+        listed: &[Listed],
+        lists: &HashMap<String, (i64, Vec<RunView>)>,
+        details: &HashMap<String, RunView>,
+        hold: &mut GithubHold<'_>,
+    ) -> Option<u64> {
+        let GithubHold {
+            subjects,
+            steps,
+            titles,
+            branch_commits,
+            github_not_before,
+        } = hold;
+        let mut streamed = false;
+        let mut missing_terminal: Option<RepoRef> = None;
+        let mut refresh_live: Option<RepoRef> = None;
+        let mut wanted_pr: Option<(String, String)> = None;
+        for row in listed {
+            if !wants_run_history(row, now) {
+                continue;
+            }
+            let history = history_for(row, lists, details);
+            for run in &history {
+                if run.id.is_empty() {
+                    continue;
+                }
+                let live = run_is_live(run);
+                if live && !streamed && row.latest_run_id.as_deref() == Some(run.id.as_str()) {
+                    let fresh = steps
+                        .get(&run.id)
+                        .is_some_and(|(at, _)| now.saturating_sub(*at) < 15_000);
+                    if !fresh {
+                        streamed = true;
+                        match self.http.get_events(
+                            &format!("{}/v1/agents/{}/runs/{}/stream", self.base, row.id, run.id),
+                            auth,
+                        ) {
+                            cloud_http::GetResponse {
+                                status: 429,
+                                retry_after_secs,
+                                ..
+                            } => return Some(retry_after_secs.unwrap_or(60)),
+                            cloud_http::GetResponse {
+                                status: 200, body, ..
+                            } => {
+                                if let Some(label) = cloud_activity::step_from_stream(&body) {
+                                    steps.insert(run.id.clone(), (now, label));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let Some(repo) = cloud_activity::repo_branch(
+                    run.repo_url
+                        .as_deref()
+                        .or_else(|| row.repo_urls.first().map(String::as_str)),
+                    run.branch.as_deref(),
+                    run.pr_url.as_deref(),
+                ) else {
+                    continue;
+                };
+                if let (Some(url), Some(pull)) =
+                    (run.pr_url.clone(), repo.pull_url(&self.github_base))
+                {
+                    if !titles.contains_key(&url) {
+                        wanted_pr = Some((url, pull));
+                    }
+                }
+                let cached = branch_commits
+                    .get(&repo.key())
+                    .is_some_and(|(at, _)| now.saturating_sub(*at) < 60_000);
+                if !live && !subjects.contains_key(&run.id) && !cached {
+                    missing_terminal = Some(repo);
+                } else if live && !cached {
+                    refresh_live = Some(repo);
+                }
+            }
+        }
+        let wanted = if missing_terminal.is_some() {
+            missing_terminal
+        } else if wanted_pr.is_some() {
+            None
+        } else {
+            refresh_live
+        };
+        let authed = self.github_token.is_some();
+        let pace_ms: i64 = if authed { 15_000 } else { 60_000 };
+        if now >= **github_not_before {
+            let mut used = 0i64;
+            let mut stopped = false;
+            if let Some(repo) = wanted {
+                match self.github.get(
+                    &repo.commits_url(&self.github_base),
+                    self.github_token.as_deref(),
+                ) {
+                    cloud_http::GetResponse {
+                        status: 429 | 403,
+                        retry_after_secs,
+                        ..
+                    } => {
+                        let wait = retry_after_secs.unwrap_or(60).clamp(1, 900) as i64 * 1000;
+                        **github_not_before = now.saturating_add(wait);
+                        stopped = true;
+                    }
+                    cloud_http::GetResponse {
+                        status: 200, body, ..
+                    } => {
+                        if let Ok(value) = serde_json::from_str::<Value>(&body) {
+                            branch_commits
+                                .insert(repo.key(), (now, cloud_activity::commit_points(&value)));
+                        }
+                        used += 1;
+                    }
+                    _ => {
+                        used += 1;
+                    }
+                }
+            }
+            if !stopped {
+                if let Some((page, pull)) = wanted_pr.clone() {
+                    match self.github.get(&pull, self.github_token.as_deref()) {
+                        cloud_http::GetResponse {
+                            status: 429 | 403,
+                            retry_after_secs,
+                            ..
+                        } => {
+                            let wait = retry_after_secs.unwrap_or(60).clamp(1, 900) as i64 * 1000;
+                            **github_not_before = now.saturating_add(wait);
+                            stopped = true;
+                        }
+                        cloud_http::GetResponse {
+                            status: 200, body, ..
+                        } => {
+                            if let Ok(value) = serde_json::from_str::<Value>(&body) {
+                                if let Some(title) = cloud_activity::pr_title(&value) {
+                                    titles.insert(page, title);
+                                }
+                            }
+                            used += 1;
+                        }
+                        _ => {
+                            used += 1;
+                        }
+                    }
+                }
+            }
+            if used > 0 && !stopped {
+                **github_not_before = now.saturating_add(pace_ms.saturating_mul(used));
+            }
+        }
+        for row in listed {
+            if !wants_run_history(row, now) {
+                continue;
+            }
+            for run in history_for(row, lists, details) {
+                if run.id.is_empty() || (subjects.contains_key(&run.id) && !run_is_live(&run)) {
+                    continue;
+                }
+                let Some(repo) = cloud_activity::repo_branch(
+                    run.repo_url
+                        .as_deref()
+                        .or_else(|| row.repo_urls.first().map(String::as_str)),
+                    run.branch.as_deref(),
+                    run.pr_url.as_deref(),
+                ) else {
+                    continue;
+                };
+                let Some((_, points)) = branch_commits.get(&repo.key()) else {
+                    continue;
+                };
+                let Some(start) = run.created_ms else {
+                    continue;
+                };
+                let end = if run_is_live(&run) {
+                    now
+                } else if let Some(dur) = run.duration_ms {
+                    start.saturating_add(dur.max(0))
+                } else {
+                    run.updated_ms.unwrap_or(now)
+                };
+                let found = cloud_activity::subjects_in_window(points, start, end);
+                subjects.insert(run.id.clone(), found);
+            }
+        }
+        None
     }
 
     fn fetch(&self, path: &str, auth: &str) -> Fetch {
@@ -401,6 +687,18 @@ enum Fetch {
     Body(Value),
     Limited(u64),
     Miss,
+}
+
+struct EmptyGithub;
+
+impl GithubGet for EmptyGithub {
+    fn get(&self, _url: &str, _bearer: Option<&str>) -> cloud_http::GetResponse {
+        cloud_http::GetResponse {
+            status: 404,
+            retry_after_secs: None,
+            body: String::new(),
+        }
+    }
 }
 
 impl Listed {
@@ -490,13 +788,33 @@ fn history_for(
     runs
 }
 
+struct GithubHold<'a> {
+    subjects: &'a mut HashMap<String, Vec<String>>,
+    steps: &'a mut HashMap<String, (i64, String)>,
+    titles: &'a mut HashMap<String, String>,
+    branch_commits: &'a mut HashMap<String, (i64, Vec<cloud_activity::CommitPoint>)>,
+    github_not_before: &'a mut i64,
+}
+
+struct Shown<'a> {
+    subjects: &'a HashMap<String, Vec<String>>,
+    steps: &'a HashMap<String, (i64, String)>,
+    goal: Option<String>,
+}
+
 fn map_one(
     item: &Listed,
     run: Option<&RunView>,
     history: &[RunView],
     usage: Option<&Tokens>,
+    shown: Shown<'_>,
     req: &SnapshotRequest,
 ) -> Option<Agent> {
+    let Shown {
+        subjects,
+        steps,
+        goal,
+    } = shown;
     let (state, phrase, attention_kind) = classify(
         &item.status,
         run.map(|r| r.status.as_str()),
@@ -532,6 +850,14 @@ fn map_one(
         .find_map(|u| short_repo(u))
         .or_else(|| run.and_then(|r| r.repo_url.as_deref()).and_then(short_repo));
     let live = matches!(state, AgentState::Working | AgentState::Thinking);
+    let step = run
+        .and_then(|r| steps.get(&r.id))
+        .map(|(_, label)| label.clone());
+    let phrase = if live {
+        step.clone().unwrap_or_else(|| phrase.to_string())
+    } else {
+        phrase.to_string()
+    };
     let started_ms = run.and_then(|r| r.created_ms).or(item.created_ms);
     let ended_ms = if live {
         None
@@ -557,11 +883,11 @@ fn map_one(
         nickname: None,
         state,
         status: state.as_status().to_string(),
-        current_activity: phrase.to_string(),
-        plain_activity: phrase.to_string(),
+        current_activity: phrase.clone(),
+        plain_activity: phrase,
         steps: Vec::new(),
         attention,
-        recent_log: run_log(history),
+        recent_log: run_log(history, subjects, steps, req.now_ms),
         tokens: usage.cloned().unwrap_or_else(empty_tokens).finish(),
         model: None,
         started_at: started_ms.map(iso_from_ms).unwrap_or_default(),
@@ -573,6 +899,7 @@ fn map_one(
         reasoning_effort: None,
         git_branch: run.and_then(|r| r.branch.clone()),
         pr_url: run.and_then(|r| r.pr_url.clone()),
+        goal,
         agent_path: None,
         depth: 0,
         children: Vec::new(),
@@ -736,9 +1063,13 @@ fn parse_run(v: &Value) -> Option<RunView> {
     })
 }
 
-/// Newest last, capped at 20. Each run contributes a start line, a pull-request
-/// line when one exists, and a terminal line. Result text is never copied.
-fn run_log(runs: &[RunView]) -> Vec<LogEntry> {
+/// Newest last, one row per run. Result text is never copied.
+fn run_log(
+    runs: &[RunView],
+    subjects: &HashMap<String, Vec<String>>,
+    steps: &HashMap<String, (i64, String)>,
+    now_ms: i64,
+) -> Vec<LogEntry> {
     let mut ordered: Vec<&RunView> = runs.iter().filter(|run| !run.id.is_empty()).collect();
     ordered.sort_by_key(|run| (run.created_ms.unwrap_or(0), run.id.as_str()));
     if ordered.len() > MAX_RUNS {
@@ -746,17 +1077,37 @@ fn run_log(runs: &[RunView]) -> Vec<LogEntry> {
     }
     let mut lines = Vec::new();
     for run in ordered {
-        let start = run.created_ms;
-        if let Some(ms) = start {
-            lines.push(log_line(ms, LogKind::Start, "Started a run"));
-        }
-        if run.pr_url.is_some() {
-            let at = run.updated_ms.or(start).unwrap_or(0);
-            lines.push(log_line(at, LogKind::OpenPr, ""));
-        }
-        if let Some((ms, kind, text)) = terminal_line(run) {
-            lines.push(log_line(ms, kind, &text));
-        }
+        let live = run_is_live(run);
+        let outcome = match run.status.to_ascii_uppercase().as_str() {
+            "ERROR" => RunOutcome::Failed,
+            "CANCELLED" | "CANCELED" => RunOutcome::Cancelled,
+            "FINISHED" | "EXPIRED" => RunOutcome::Finished {
+                duration_ms: run.duration_ms,
+            },
+            _ if live => RunOutcome::StillRunning,
+            _ => continue,
+        };
+        let at = if live {
+            run.created_ms.unwrap_or(now_ms)
+        } else {
+            run.updated_ms
+                .or_else(|| match (run.created_ms, run.duration_ms) {
+                    (Some(start), Some(dur)) => Some(start.saturating_add(dur.max(0))),
+                    _ => run.created_ms,
+                })
+                .unwrap_or(now_ms)
+        };
+        let summary = CloudRunSummary {
+            at_ms: at,
+            outcome,
+            subjects: subjects.get(&run.id).cloned().unwrap_or_default(),
+            step: steps.get(&run.id).map(|(_, label)| label.clone()),
+        };
+        lines.push(log_line(
+            at,
+            LogKind::Activity,
+            &cloud_activity::summary_line(&summary),
+        ));
     }
     if lines.len() > MAX_LOG_LINES {
         lines = lines.split_off(lines.len() - MAX_LOG_LINES);
@@ -764,40 +1115,11 @@ fn run_log(runs: &[RunView]) -> Vec<LogEntry> {
     lines
 }
 
-fn terminal_line(run: &RunView) -> Option<(i64, LogKind, String)> {
-    let status = run.status.to_ascii_uppercase();
-    let at = run
-        .updated_ms
-        .or_else(|| match (run.created_ms, run.duration_ms) {
-            (Some(start), Some(dur)) => Some(start.saturating_add(dur.max(0))),
-            _ => run.created_ms,
-        })?;
-    match status.as_str() {
-        "FINISHED" => Some((at, LogKind::Finish, finished_text(run.duration_ms))),
-        "ERROR" => Some((at, LogKind::Error, "Stopped with an error".into())),
-        "CANCELLED" | "CANCELED" => Some((at, LogKind::Finish, "Cancelled".into())),
-        _ => None,
-    }
-}
-
-fn finished_text(duration_ms: Option<i64>) -> String {
-    let Some(ms) = duration_ms.filter(|ms| *ms >= 0) else {
-        return "Finished".into();
-    };
-    let mins = ms / 60_000;
-    if mins < 1 {
-        return "Finished · just now".into();
-    }
-    if mins < 60 {
-        return format!("Finished · {mins} min");
-    }
-    let hours = mins / 60;
-    let rest = mins % 60;
-    if rest == 0 {
-        format!("Finished · {hours}h")
-    } else {
-        format!("Finished · {hours}h {rest}m")
-    }
+fn run_is_live(run: &RunView) -> bool {
+    matches!(
+        run.status.to_ascii_uppercase().as_str(),
+        "CREATING" | "RUNNING" | "WAITING_FOR_BACKGROUND_WORK"
+    )
 }
 
 fn log_line(ms: i64, kind: LogKind, text: &str) -> LogEntry {
@@ -917,6 +1239,7 @@ mod tests {
 
     const NOW: i64 = 1_796_421_000_000;
     const KEY: &str = "fixture-dashboard-key-9f3c";
+    const GH: &str = "gh-fixture-9f3c";
 
     fn req() -> SnapshotRequest {
         SnapshotRequest {
@@ -962,6 +1285,7 @@ mod tests {
                 "/v1/agents/bc-done/runs" => "runs-done.json",
                 "/v1/agents/bc-error/runs" => "runs-error.json",
                 "/v1/agents/bc-working/runs/run-working" => "run-working.json",
+                "/v1/agents/bc-working/runs/run-working/stream" => "stream-working.txt",
                 "/v1/agents/bc-done/runs/run-done" => "run-done.json",
                 "/v1/agents/bc-error/runs/run-error" => "run-error.json",
                 "/v1/agents/bc-working/usage" => "usage-working.json",
@@ -997,6 +1321,34 @@ mod tests {
             .to_string()
     }
 
+    struct GithubScript;
+
+    impl GithubGet for GithubScript {
+        fn get(&self, url: &str, bearer: Option<&str>) -> crate::source::cloud_http::GetResponse {
+            assert_eq!(bearer, Some(GH));
+            assert!(!url.contains(KEY));
+            let file = if url.contains("sha=cursor/done-work") {
+                "commits-done.json"
+            } else if url.ends_with("/pulls/7") {
+                "pull-7.json"
+            } else {
+                return crate::source::cloud_http::GetResponse {
+                    status: 404,
+                    retry_after_secs: None,
+                    body: "[]".into(),
+                };
+            };
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/cloud/github")
+                .join(file);
+            crate::source::cloud_http::GetResponse {
+                status: 200,
+                retry_after_secs: None,
+                body: fs::read_to_string(path).unwrap(),
+            }
+        }
+    }
+
     fn source(script: Arc<Script>) -> GrokCloudSource {
         GrokCloudSource::new(
             Some(KEY.into()),
@@ -1005,6 +1357,7 @@ mod tests {
             300_000,
             script,
         )
+        .with_github(Arc::new(GithubScript), Some(GH.into()))
     }
 
     #[test]
@@ -1043,21 +1396,22 @@ mod tests {
         assert_eq!(working.source, SessionOrigin::Cloud);
         assert_eq!(working.state, AgentState::Working);
         assert_eq!(working.bot, "grokagatchi");
-        assert_eq!(working.plain_activity, "Running in the cloud");
+        assert_eq!(working.plain_activity, "Editing src/app.ts");
         assert_eq!(working.git_branch.as_deref(), Some("cursor/cloud-feed"));
         assert!(working.pr_url.is_none());
         assert!(working.pid.is_none());
         assert!(working.model.is_none());
         assert_eq!(working.started_at, "2026-12-04T21:35:00.000Z");
         assert!(working.ended_at.is_none());
+        assert_eq!(working.recent_log.len(), 2, "one row per run");
         assert_eq!(
             working.recent_log.last().map(|line| line.text.as_str()),
-            Some("Started a run")
+            Some("Editing src/app.ts · Still running")
         );
         assert!(working
             .recent_log
             .iter()
-            .any(|line| line.text == "Finished · 14 min"));
+            .any(|line| line.text == "No changes pushed · Finished in 14 min"));
         assert_eq!(working.tokens.cached_input, 42600);
         assert_eq!(working.tokens.output, 3110);
         assert_eq!(working.tokens.total, 76390);
@@ -1078,14 +1432,15 @@ mod tests {
         assert_eq!(done.attention, Attention::Finished);
         assert_eq!(done.started_at, "2026-12-04T21:35:50.000Z");
         assert_eq!(done.ended_at.as_deref(), Some("2026-12-04T21:49:50.000Z"));
+        assert_eq!(done.recent_log.len(), 1, "one row for the finished run");
         assert_eq!(
             done.recent_log.last().map(|line| line.text.as_str()),
-            Some("Finished · 14 min")
+            Some("Check the cloud run clock on the device. · Fill the cloud log from the run list. · Keep the finished duration on the tile. · Finished in 14 min")
         );
-        assert!(done
-            .recent_log
-            .iter()
-            .any(|line| line.kind == LogKind::OpenPr && line.text.is_empty()));
+        assert_eq!(
+            done.goal.as_deref(),
+            Some("Show the cloud run on the device")
+        );
         let err = by("grok:bc-error");
         assert_eq!(err.state, AgentState::Error);
         assert_eq!(err.bot, "Grok Build · Runner");
@@ -1097,7 +1452,7 @@ mod tests {
         assert!(err
             .recent_log
             .iter()
-            .any(|line| line.text == "Stopped with an error"));
+            .any(|line| line.text == "No changes pushed · Failed"));
         let archived = by("grok:bc-archived");
         assert_eq!(archived.state, AgentState::Done);
         assert_eq!(archived.plain_activity, "Archived");
@@ -1108,7 +1463,9 @@ mod tests {
             "Do not copy",
             "inputTokens",
             "cacheWriteTokens",
+            "PROMPT_LEAK",
             KEY,
+            GH,
         ] {
             assert!(!body.contains(leaked), "{leaked} in {body}");
         }
@@ -1131,9 +1488,26 @@ mod tests {
         );
         let mut later = req();
         later.now_ms = NOW + 20_000;
-        let _ = src.snapshot(&later);
+        let titled = src.snapshot(&later);
+        let titled_done = titled
+            .agents
+            .iter()
+            .find(|agent| agent.id == "grok:bc-done")
+            .unwrap();
+        assert_eq!(
+            titled_done.goal.as_deref(),
+            Some("Show the cloud run on the device")
+        );
+        let titled_body = serde_json::to_string(&titled.agents).unwrap();
+        assert!(!titled_body.contains("PROMPT_LEAK"));
+        assert!(!titled_body.contains(GH));
         let after_cache = script.hits.lock().unwrap().clone();
-        let run_calls = |paths: &[String]| paths.iter().filter(|p| p.contains("/runs")).count();
+        let run_calls = |paths: &[String]| {
+            paths
+                .iter()
+                .filter(|p| p.contains("/runs") && !p.ends_with("/stream"))
+                .count()
+        };
         assert_eq!(
             run_calls(&after_cache),
             run_calls(&hits),
@@ -1235,7 +1609,19 @@ mod tests {
                 pr_url: None,
                 repo_url: None,
             });
-            let mapped = map_one(&item, run_view.as_ref(), &[], None, &req()).unwrap();
+            let mapped = map_one(
+                &item,
+                run_view.as_ref(),
+                &[],
+                None,
+                Shown {
+                    subjects: &HashMap::new(),
+                    steps: &HashMap::new(),
+                    goal: None,
+                },
+                &req(),
+            )
+            .unwrap();
             assert_eq!(mapped.state, state, "{agent} {run:?}");
             assert_eq!(mapped.status, state.as_status(), "{agent} {run:?}");
             assert_eq!(mapped.plain_activity, phrase, "{agent} {run:?}");
@@ -1265,7 +1651,19 @@ mod tests {
             repo_urls: Vec::new(),
             name: Some("Sidebar".into()),
         };
-        let tile = map_one(&named, Some(&run), &[], None, &req()).unwrap();
+        let tile = map_one(
+            &named,
+            Some(&run),
+            &[],
+            None,
+            Shown {
+                subjects: &HashMap::new(),
+                steps: &HashMap::new(),
+                goal: None,
+            },
+            &req(),
+        )
+        .unwrap();
         assert_eq!(tile.bot, "Grok Build · Sidebar");
         assert!(tile.parent_id.is_none());
         assert!(tile.children.is_empty());
@@ -1274,7 +1672,19 @@ mod tests {
             repo_urls: vec!["https://github.com/example/grokagatchi".into()],
             ..named
         };
-        let dropped = map_one(&hidden, Some(&run), &[], None, &req()).unwrap();
+        let dropped = map_one(
+            &hidden,
+            Some(&run),
+            &[],
+            None,
+            Shown {
+                subjects: &HashMap::new(),
+                steps: &HashMap::new(),
+                goal: None,
+            },
+            &req(),
+        )
+        .unwrap();
         assert_eq!(dropped.bot, "grokagatchi");
         assert!(!dropped.plain_activity.contains("Do not copy"));
     }

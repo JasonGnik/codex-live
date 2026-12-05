@@ -406,6 +406,7 @@ fn to_agent(
             .or_else(|| c.rollout.as_ref().and_then(|r| r.effort.clone())),
         git_branch: row.git_branch.clone(),
         pr_url: None,
+        goal: None,
         agent_path: row
             .agent_path
             .clone()

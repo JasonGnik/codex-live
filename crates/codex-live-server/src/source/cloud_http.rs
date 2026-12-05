@@ -15,9 +15,28 @@ pub struct GetResponse {
 
 pub trait CloudGet: Send + Sync {
     fn get(&self, url: &str, authorization: &str) -> GetResponse;
+
+    /// SSE for one run. The default reads the same way as [`CloudGet::get`].
+    /// A live stream stops after a short read timeout and keeps the bytes already received.
+    fn get_events(&self, url: &str, authorization: &str) -> GetResponse {
+        self.get(url, authorization)
+    }
+}
+
+/// GET client for public GitHub commit and pull-request metadata.
+///
+/// The dashboard key is never sent here. A bearer token, when one is configured,
+/// is a header only. This trait has no write method.
+pub trait GithubGet: Send + Sync {
+    fn get(&self, url: &str, bearer: Option<&str>) -> GetResponse;
 }
 
 pub struct UreqGet {
+    agent: ureq::Agent,
+    events: ureq::Agent,
+}
+
+pub struct UreqGithub {
     agent: ureq::Agent,
 }
 
@@ -28,6 +47,28 @@ impl Default for UreqGet {
 }
 
 impl UreqGet {
+    pub fn new() -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(10))
+            .redirects(0)
+            .build();
+        let events = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(Duration::from_millis(1200))
+            .timeout_write(Duration::from_secs(5))
+            .redirects(0)
+            .build();
+        Self { agent, events }
+    }
+}
+
+impl Default for UreqGithub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UreqGithub {
     pub fn new() -> Self {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(10))
@@ -61,6 +102,104 @@ impl CloudGet for UreqGet {
                 body: String::new(),
             },
         }
+    }
+
+    fn get_events(&self, url: &str, authorization: &str) -> GetResponse {
+        if !url_is_safe(url) {
+            return GetResponse {
+                status: 0,
+                retry_after_secs: None,
+                body: String::new(),
+            };
+        }
+        match self
+            .events
+            .get(url)
+            .set("Authorization", authorization)
+            .set("Accept", "text/event-stream")
+            .call()
+        {
+            Ok(resp) => read_events(resp),
+            Err(ureq::Error::Status(_, resp)) => read_events(resp),
+            Err(_) => GetResponse {
+                status: 0,
+                retry_after_secs: None,
+                body: String::new(),
+            },
+        }
+    }
+}
+
+impl GithubGet for UreqGithub {
+    fn get(&self, url: &str, bearer: Option<&str>) -> GetResponse {
+        if !github_url_ok(url) {
+            return GetResponse {
+                status: 0,
+                retry_after_secs: None,
+                body: String::new(),
+            };
+        }
+        let request = self
+            .agent
+            .get(url)
+            .set("Accept", "application/vnd.github+json")
+            .set("User-Agent", "grokagatchi");
+        let request = match bearer {
+            Some(token) if !token.is_empty() && url.starts_with("https://api.github.com/") => {
+                request.set("Authorization", &format!("Bearer {token}"))
+            }
+            _ => request,
+        };
+        match request.call() {
+            Ok(resp) => read_resp(resp),
+            Err(ureq::Error::Status(_, resp)) => read_resp(resp),
+            Err(_) => GetResponse {
+                status: 0,
+                retry_after_secs: None,
+                body: String::new(),
+            },
+        }
+    }
+}
+
+fn github_url_ok(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("https://api.github.com/")
+        .or_else(|| {
+            url.strip_prefix("http://127.0.0.1:")
+                .and_then(|rest| rest.split_once('/').map(|(_, path)| path))
+        })
+        .or_else(|| {
+            url.strip_prefix("http://localhost:")
+                .and_then(|rest| rest.split_once('/').map(|(_, path)| path))
+        });
+    match rest {
+        Some(rest) => {
+            !rest.is_empty() && !rest.contains('@') && !rest.contains("..") && !rest.contains(' ')
+        }
+        None => false,
+    }
+}
+
+fn read_events(resp: ureq::Response) -> GetResponse {
+    let status = resp.status();
+    let retry_after_secs = resp
+        .header("retry-after")
+        .and_then(|v| v.trim().parse().ok());
+    let mut buf = Vec::new();
+    let mut reader = resp.into_reader().take(256_000);
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => break,
+        }
+    }
+    GetResponse {
+        status,
+        retry_after_secs,
+        body: String::from_utf8_lossy(&buf).into_owned(),
     }
 }
 

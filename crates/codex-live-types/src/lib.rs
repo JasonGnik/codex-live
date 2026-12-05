@@ -128,6 +128,8 @@ pub enum LogKind {
     Complete,
     Aborted,
     Error,
+    /// One cloud run: what it pushed, and how it ended. The client prints the text as written.
+    Activity,
     /// The run began. The client prints "Starting up…".
     Start,
     Read,
@@ -259,6 +261,9 @@ pub struct Agent {
     /// Pull request URL from a cloud run. Local sessions leave this unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
+    /// Pull request title. The bot page shows it as this agent's goal. Local sessions leave it unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
     pub agent_path: Option<String>,
     pub depth: u32,
     pub children: Vec<String>,

@@ -208,6 +208,11 @@ function shortLabel(agent: Agent): string {
   return word[agent.state] ?? "";
 }
 
+function goalTitle(agent: Agent): string {
+  const goal = (agent.goal || "").trim();
+  return goal || agent.bot.toUpperCase();
+}
+
 function chip(agent: Agent): { text: string; cls: string } {
   if (agent.attention === "needs_you") return { text: "Needs you", cls: "ask" };
   if (agent.state === "error" || agent.attention === "error") return { text: "Error", cls: "err" };
@@ -431,6 +436,7 @@ function isFiller(text: string): boolean {
 function mapLine(kind: string, text: string): Omit<LogLine, "ts"> | null {
   const raw = text.trim();
   if (isFiller(raw)) return null;
+  if (kind === "activity") return { cls: "", mark: "", text: raw.slice(0, 220) };
   const body = raw.slice(0, 80);
   switch (kind) {
     case "start":
@@ -545,7 +551,7 @@ function botView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, hint: str
   const earlier = historyLines(agent, input.wide);
   const past = earlier.length
     ? `<div class="bp-sec">${earlier
-        .map((text, index) => `<div class="ln"><span class="lbl">${index === 0 ? "Earlier" : ""}</span><span class="one">${esc(text)}</span></div>`)
+        .map((text, index) => `<div class="ln multi"><span class="lbl">${index === 0 ? "Earlier" : ""}</span><span class="wrap">${esc(text)}</span></div>`)
         .join("")}</div>`
     : "";
   const tokens = tokenLine(agent);
@@ -555,7 +561,7 @@ function botView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, hint: str
     `<div class="bp" style="--c:${sprite.color}">` +
     `<button type="button" class="bp-h${selected === 0 ? " sel" : ""}" data-row="0" data-id="${esc(agent.id)}" data-tauri-drag-region="false">` +
     `<span class="t-pet">${character(sprite, 28, state, "", false)}${alertHtml(agent, input.acked)}</span>` +
-    `<div class="bp-copy"><div class="bp-nm one">${esc(agent.bot.toUpperCase())}</div>` +
+    `<div class="bp-copy"><div class="bp-nm one">${esc(goalTitle(agent))}</div>` +
     `<div class="bp-st"><span class="vchip ${status.cls}">${esc(status.text)}</span>` +
     `${mins != null ? `<span>${clock(mins, true)} on task</span>` : ""}</div></div></button>` +
     `${now || stepHead || tokens ? `<div class="bp-sec">${now}${stepHead}${tokens}</div>` : ""}` +
@@ -627,11 +633,12 @@ function logView(snap: FeedSnapshot, agent: Agent, input: ScreenInput, hint: str
         `<span class="lg-slot">${slotMark(line.mark)}</span><span class="lg-tx">${esc(line.text)}</span></div>`,
     )
     .join("");
-  const name = agent.parent_id ? displayName(agent) : agent.bot;
+  const name = agent.parent_id ? displayName(agent) : goalTitle(agent);
+  const title = agent.goal ? name : name.toUpperCase();
   const body =
     `<div class="lg" style="--c:${sprite.color}">` +
     `<div class="lg-h"><span class="t-pet">${character(sprite, 28, visualOf(agent, input.now), "", false)}</span>` +
-    `<div class="lg-id"><span class="lg-nm">${esc(name.toUpperCase())}</span>` +
+    `<div class="lg-id"><span class="lg-nm">${esc(title)}</span>` +
     `${parent ? `<span class="lg-of">${esc(parent.bot)}</span>` : ""}</div></div>` +
     `<div class="lg-sub${status.cls ? ` ${status.cls}` : ""}">${esc(status.text)}</div>` +
     `<div class="lg-list">${rows}</div></div>`;

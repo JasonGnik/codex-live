@@ -92,6 +92,7 @@ mod tests {
             reasoning_effort: None,
             git_branch: None,
             pr_url: None,
+            goal: None,
             agent_path: None,
             depth: u32::from(parent.is_some()),
             children: vec![],

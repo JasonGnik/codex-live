@@ -191,6 +191,7 @@ fn to_agent(
         reasoning_effort: None,
         git_branch: row.git_branch,
         pr_url: None,
+        goal: None,
         agent_path: None,
         depth,
         children: kids,

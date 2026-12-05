@@ -393,6 +393,7 @@ async function launch({ server, sample, runId, evidence }) {
         });
         env.GROK_DASHBOARD_API_KEY = "fixture-dashboard-key-9f3c";
         env.GROK_DASHBOARD_API_BASE = `http://127.0.0.1:${apiPort}`;
+        env.GROK_GITHUB_API = `http://127.0.0.1:${apiPort}`;
         env.CODEX_CLOUD = "on";
         env.CODEX_CLOUD_BIN = path.join(SKILL, "codex-cloud-fake.sh");
         env.CODEX_CLOUD_FIXTURE = path.join(REPO, "fixtures", "cloud", "codex", "list.json");
@@ -2863,12 +2864,13 @@ async function checkCloudKey(ctx) {
 async function checkCloudStatus(ctx) {
   const summary = await cloudSummary(ctx.instance);
   const working = agentById(summary, "grok:bc-working");
-  if (working.state !== "working" || working.plain_activity !== "Running in the cloud") throw new Error(JSON.stringify(working));
+  if (working.state !== "working" || working.plain_activity !== "Editing src/app.ts") throw new Error(JSON.stringify(working));
   if (working.bot !== "grokagatchi" || working.git_branch !== "cursor/cloud-feed") throw new Error(working.bot);
   if (working.status !== "working" || working.children?.length || working.parent_id) throw new Error("working cloud agent is a helper");
   if (working.started_at !== "2026-12-04T21:35:00.000Z") throw new Error(`started_at ${working.started_at}`);
   const logText = (working.recent_log ?? []).map((line) => line.text).join("\n");
-  if (!logText.includes("Started a run") || !logText.includes("Finished · 14 min")) throw new Error(logText);
+  if (!logText.includes("Editing src/app.ts · Still running") || !logText.includes("No changes pushed · Finished in 14 min")) throw new Error(logText);
+  if ((working.recent_log ?? []).length !== 2) throw new Error(`working log rows ${working.recent_log?.length}`);
   if (logText.includes("must never") || logText.includes("Do not copy")) throw new Error(logText);
   const done = agentById(summary, "grok:bc-done");
   if (done.state !== "done" || done.plain_activity !== "Opened a pull request") throw new Error(done.plain_activity);
@@ -2878,7 +2880,11 @@ async function checkCloudStatus(ctx) {
     throw new Error(`${done.started_at} ${done.ended_at}`);
   }
   const doneLog = (done.recent_log ?? []).map((line) => `${line.kind}:${line.text}`).join(" | ");
-  if (!doneLog.includes("finish:Finished · 14 min") || !doneLog.includes("open_pr:")) throw new Error(doneLog);
+  if ((done.recent_log ?? []).length !== 1) throw new Error(doneLog);
+  if (!doneLog.includes("activity:Check the cloud run clock on the device.")) throw new Error(doneLog);
+  if (!doneLog.includes("Fill the cloud log from the run list.")) throw new Error(doneLog);
+  if (!doneLog.includes("Keep the finished duration on the tile. · Finished in 14 min")) throw new Error(doneLog);
+  if (done.goal !== "Show the cloud run on the device") throw new Error(done.goal ?? "missing goal");
   const failed = agentById(summary, "grok:bc-error");
   if (failed.state !== "error" || failed.liveness !== "inactive" || failed.plain_activity !== "Run failed") {
     throw new Error(`${failed.state} ${failed.liveness} ${failed.plain_activity}`);
@@ -3001,8 +3007,8 @@ async function checkCloudActiveNap(ctx) {
   if (awake.includes("Grok Build")) throw new Error("a finished cloud bot is on Main");
   await openCloudBot(ctx.page, "grokagatchi");
   const drill = await ctx.page.locator(".lcd").innerText();
-  if (!drill.includes("Running in the cloud")) throw new Error(drill);
-  if (!drill.includes("Started a run")) throw new Error(drill);
+  if (!drill.includes("Editing src/app.ts")) throw new Error(drill);
+  if (!drill.includes("Still running")) throw new Error(drill);
   const runClock = taskClock(working.started_at, Date.now());
   const launchClock = taskClock("2026-12-04T09:50:00.000Z", Date.now());
   if (!drill.includes(`${runClock} on task`) && !drill.includes(`${taskClock(working.started_at, Date.now() - 60_000)} on task`)) {
@@ -3018,7 +3024,9 @@ async function checkCloudActiveNap(ctx) {
   await ctx.page.locator("[data-bot='Grok Build']").click();
   const slept = await ctx.page.locator(".lcd").innerText();
   if (!slept.includes("Opened a pull request")) throw new Error(slept);
-  if (!slept.includes("14 min on task") || !slept.includes("Finished · 14 min")) throw new Error(slept);
+  if (!slept.includes("Show the cloud run on the device")) throw new Error(slept);
+  if (!slept.includes("Check the cloud run clock on the device.")) throw new Error(slept);
+  if (!slept.includes("14 min on task") || !slept.includes("Finished in 14 min")) throw new Error(slept);
   if (slept.includes("HELPERS")) throw new Error("a finished cloud agent rendered as a helper");
   await capture(ctx.page, ctx.evidence, "cloud");
   return "working cloud bots stay on Main; the finished one sleeps";

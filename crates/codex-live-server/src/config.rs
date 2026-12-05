@@ -1,6 +1,6 @@
 use crate::naming::BotMap;
 use crate::source::claude::ClaudeSource;
-use crate::source::cloud_http::UreqGet;
+use crate::source::cloud_http::{self, UreqGet};
 use crate::source::codex::CodexSource;
 use crate::source::codex_cloud::CodexCloudSource;
 use crate::source::gemini::GeminiSource;
@@ -14,6 +14,37 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
+
+/// Public GitHub, or a loopback stand-in. Any other host is ignored so a token cannot be sent there.
+fn github_base() -> String {
+    let Ok(value) = std::env::var("GROK_GITHUB_API") else {
+        return "https://api.github.com".to_string();
+    };
+    let value = value.trim().trim_end_matches('/').to_string();
+    if value == "https://api.github.com"
+        || value.starts_with("http://127.0.0.1:")
+        || value.starts_with("http://localhost:")
+    {
+        value
+    } else {
+        "https://api.github.com".to_string()
+    }
+}
+
+/// `GITHUB_TOKEN` or `GH_TOKEN`. The value is never logged.
+fn github_token() -> Option<String> {
+    for name in ["GITHUB_TOKEN", "GH_TOKEN"] {
+        let Ok(value) = std::env::var(name) else {
+            continue;
+        };
+        let value = value.trim();
+        if value.is_empty() || value.len() > 300 || value.chars().any(|c| c.is_whitespace()) {
+            continue;
+        }
+        return Some(value.to_string());
+    }
+    None
+}
 
 fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
@@ -172,13 +203,17 @@ impl Config {
                 proc_root: proc,
                 bots,
             }),
-            Box::new(GrokCloudSource::new(
-                self.grok_key(),
-                self.grok_dashboard_api_base.clone(),
-                secs_to_ms(self.grok_cloud_poll_secs),
-                secs_to_ms(self.grok_cloud_usage_secs),
-                Arc::new(UreqGet::new()),
-            )),
+            Box::new(
+                GrokCloudSource::new(
+                    self.grok_key(),
+                    self.grok_dashboard_api_base.clone(),
+                    secs_to_ms(self.grok_cloud_poll_secs),
+                    secs_to_ms(self.grok_cloud_usage_secs),
+                    Arc::new(UreqGet::new()),
+                )
+                .with_github(Arc::new(cloud_http::UreqGithub::new()), github_token())
+                .with_github_base(github_base()),
+            ),
             Box::new(CodexCloudSource::with_process(
                 codex_cloud_enabled(&self.codex_cloud),
                 self.codex_cloud_bin.clone(),

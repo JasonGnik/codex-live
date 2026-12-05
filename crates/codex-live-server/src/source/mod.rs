@@ -24,6 +24,7 @@
 //! a usage-limit window in the session files above, so they contribute token counts only.
 
 pub mod claude;
+mod cloud_activity;
 pub mod cloud_http;
 pub mod codex;
 pub mod codex_cloud;

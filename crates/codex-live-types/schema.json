@@ -97,6 +97,13 @@
             "null"
           ]
         },
+        "goal": {
+          "description": "Pull request title. The bot page shows it as this agent's goal. Local sessions leave it unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -461,6 +468,13 @@
             "deploy",
             "plan",
             "finish"
+          ]
+        },
+        {
+          "description": "One cloud run: what it pushed, and how it ended. The client prints the text as written.",
+          "type": "string",
+          "enum": [
+            "activity"
           ]
         },
         {
