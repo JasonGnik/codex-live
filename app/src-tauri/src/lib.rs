@@ -116,7 +116,51 @@ fn set_placement(
         chrome.snapshot()
     };
     if let Some(window) = app.get_webview_window("main") {
-        desktop::resize(&window, placement.frame())?;
+        desktop::resize(&window, snapshot_frame(&snapshot))?;
+    }
+    Ok(snapshot)
+}
+
+fn snapshot_frame(snapshot: &WindowSnapshot) -> window::Frame {
+    window::Frame {
+        width: snapshot.width,
+        height: snapshot.height,
+    }
+}
+
+#[tauri::command]
+fn set_scale(app: AppHandle, state: State<AppState>, scale: f64) -> Result<WindowSnapshot, String> {
+    let snapshot = {
+        let mut chrome = state.chrome.lock().unwrap();
+        if chrome.placement != Placement::Collapsed {
+            if chrome.screen {
+                chrome.screen_scale = window::clamp_scale(scale, true);
+            } else {
+                chrome.scale = window::clamp_scale(scale, false);
+            }
+            window::save(&app, &chrome)?;
+        }
+        chrome.snapshot()
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        desktop::resize(&window, snapshot_frame(&snapshot))?;
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn set_screen(app: AppHandle, state: State<AppState>, enabled: bool) -> Result<WindowSnapshot, String> {
+    let snapshot = {
+        let mut chrome = state.chrome.lock().unwrap();
+        chrome.screen = enabled;
+        if enabled && chrome.placement == Placement::Collapsed {
+            chrome.placement = Placement::Expanded;
+        }
+        window::save(&app, &chrome)?;
+        chrome.snapshot()
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        desktop::resize(&window, snapshot_frame(&snapshot))?;
     }
     Ok(snapshot)
 }
@@ -215,7 +259,9 @@ pub fn run() {
             set_placement,
             set_launch_at_login,
             drag_window,
-            fit_window
+            fit_window,
+            set_scale,
+            set_screen
         ])
         .setup(|app| {
             let config = config::load(app.handle());

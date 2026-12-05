@@ -235,7 +235,9 @@ fn parse_file(path: &Path) -> Option<Observed> {
                 context_window: None,
                 last_turn_input: acc.last_context,
                 source: TokenSource::Rollout,
+                new_tokens: 0,
             }
+            .finish()
         } else {
             empty_tokens()
         },
@@ -350,6 +352,7 @@ fn empty_tokens() -> Tokens {
         context_window: None,
         last_turn_input: None,
         source: TokenSource::None,
+        new_tokens: 0,
     }
 }
 

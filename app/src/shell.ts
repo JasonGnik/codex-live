@@ -242,7 +242,7 @@ function paintTokens(skin: Skin) {
 const HITS = [
   { act: "next", label: "Button A: Next bot or item", x: 115, y: 421 },
   { act: "open", label: "Button B: Open, peek or change", x: 183, y: 433 },
-  { act: "page", label: "Button C: Next page: Main, Nap zone, Log, Settings", x: 251, y: 421 },
+  { act: "page", label: "Button C: Next page: Main, Sleeping, Settings", x: 251, y: 421 },
   { act: "collapse", label: "Minimize to charm", x: 300, y: 108, small: true },
   { act: "collapse", label: "Minimize to charm", x: 187, y: 7, small: true },
 ];
@@ -257,7 +257,7 @@ export function installShell(device: HTMLElement, id: string = DEFAULT_SHELL_ID)
   if (!host) {
     device.insertAdjacentHTML(
       "beforeend",
-      `<div id="shell" class="shell" data-tauri-drag-region="deep" data-pages="main nap log settings">
+      `<div id="shell" class="shell" data-tauri-drag-region="deep" data-pages="main nap settings">
         <svg class="egg" viewBox="0 0 400 500" aria-hidden="true"></svg>
         <div class="lcd" data-region="lcd" data-tauri-drag-region="false"><main id="app" class="screen"></main><i class="scan"></i></div>
         <div class="slot"></div>
@@ -278,7 +278,16 @@ export function installShell(device: HTMLElement, id: string = DEFAULT_SHELL_ID)
     );
   }
   if (!host) return;
+  host.dataset.pages = "main nap settings";
   host.dataset.shell = skin.id;
+  if (!device.querySelector(".grip")) {
+    device.insertAdjacentHTML(
+      "beforeend",
+      ["nw", "ne", "sw", "se"]
+        .map((corner) => `<button type="button" class="grip ${corner}" data-corner="${corner}" aria-label="Resize"></button>`)
+        .join(""),
+    );
+  }
   const svg = host.querySelector(".egg");
   if (svg) svg.innerHTML = shellSvg(skin);
   const charm = device.querySelector(".charm-egg");

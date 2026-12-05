@@ -7,7 +7,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Where an agent's session came from. One parser per variant. A missing install is omitted
 /// from the feed, not reported as an error.
@@ -64,6 +64,19 @@ pub enum AgentState {
     Done,
     /// Ended with an error event or an aborted turn.
     Error,
+}
+
+impl AgentState {
+    /// The status word a row shows, including a sub-agent's own row.
+    pub fn as_status(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Thinking => "thinking",
+            Self::Idle => "idle",
+            Self::Done => "done",
+            Self::Error => "error",
+        }
+    }
 }
 
 /// Coarse recency bucket from the spec's live/active rule; independent of [`AgentState`].
@@ -136,6 +149,21 @@ pub struct Tokens {
     /// Input tokens of the most recent model call (context fill).
     pub last_turn_input: Option<u64>,
     pub source: TokenSource,
+    /// This run's new tokens: uncached input plus output. Cached input is not included.
+    /// Zero when `source` is not `rollout`, because a database total does not split cache.
+    pub new_tokens: u64,
+}
+
+impl Tokens {
+    /// Fill `new_tokens` from the split. A non-rollout source stays at zero.
+    pub fn finish(mut self) -> Self {
+        self.new_tokens = if self.source == TokenSource::Rollout {
+            self.uncached_input.saturating_add(self.output)
+        } else {
+            0
+        };
+        self
+    }
 }
 
 /// One normalized agent (top-level session or sub-agent).
@@ -157,6 +185,8 @@ pub struct Agent {
     /// Sub-agent nickname (e.g. "Epicurus"); null for top-level sessions.
     pub nickname: Option<String>,
     pub state: AgentState,
+    /// `working`, `thinking`, `idle`, `done`, or `error`. Present on sub-agents too.
+    pub status: String,
     /// One short line describing what the agent is doing. May include a redacted command.
     pub current_activity: String,
     /// One plain-English line from the latest event (`Running tests`, `Editing feed.rs`).

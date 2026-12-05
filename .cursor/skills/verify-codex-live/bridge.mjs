@@ -34,26 +34,55 @@ let quit = false;
 let retries = 0;
 
 // Stand-in for app/src-tauri/src/window.rs. Same fields, same default: expanded, unplaced, login on.
-const FRAMES = { expanded: { width: 400, height: 500 }, collapsed: { width: 72, height: 92 } };
+const SHELL_W = 400;
+const SHELL_H = 500;
+const SCREEN_W = 260;
+const SCREEN_H = 248;
 let placement = "expanded";
 /** @type {number | null} */
 let originX = null;
 /** @type {number | null} */
 let originY = null;
 let launchAtLogin = true;
+let shellScale = 1;
+let screen = false;
+let screenScale = 2;
 let drags = 0;
 /** @type {{ width: number, height: number }[]} */
 let fits = [];
 
+function clampScale(value, isScreen) {
+  const min = isScreen ? 1.25 : 0.8;
+  const max = isScreen ? 3 : 1.75;
+  if (!Number.isFinite(value)) return isScreen ? 2 : 1;
+  return Math.min(max, Math.max(min, Math.round(value * 100) / 100));
+}
+
 function windowSnapshot() {
-  const frame = FRAMES[placement] ?? FRAMES.expanded;
+  let width = SHELL_W;
+  let height = SHELL_H;
+  if (placement === "collapsed") {
+    width = 72;
+    height = 92;
+  } else if (screen) {
+    const next = clampScale(screenScale, true);
+    width = Math.round(SCREEN_W * next);
+    height = Math.round(SCREEN_H * next);
+  } else {
+    const next = clampScale(shellScale, false);
+    width = Math.round(SHELL_W * next);
+    height = Math.round(SHELL_H * next);
+  }
   return {
     placement,
     x: originX,
     y: originY,
     launch_at_login: launchAtLogin,
-    width: frame.width,
-    height: frame.height,
+    width,
+    height,
+    scale: clampScale(shellScale, false),
+    screen,
+    screen_scale: clampScale(screenScale, true),
   };
 }
 
@@ -355,6 +384,18 @@ createServer((req, res) => {
       }
       if (cmd === "set_launch_at_login") {
         launchAtLogin = Boolean(args.enabled);
+        return send(res, 200, { result: windowSnapshot() });
+      }
+      if (cmd === "set_scale") {
+        if (placement !== "collapsed") {
+          if (screen) screenScale = clampScale(Number(args.scale), true);
+          else shellScale = clampScale(Number(args.scale), false);
+        }
+        return send(res, 200, { result: windowSnapshot() });
+      }
+      if (cmd === "set_screen") {
+        screen = Boolean(args.enabled);
+        if (screen && placement === "collapsed") placement = "expanded";
         return send(res, 200, { result: windowSnapshot() });
       }
       if (cmd === "drag_window") {

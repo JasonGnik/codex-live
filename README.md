@@ -119,6 +119,6 @@ cd app && npm run tauri dev
 node app/scripts/mock-server.mjs --demo
 ```
 
-`GET /health`, `GET /summary`, and `GET /events` are the whole API. `?delta=true` sends a full summary, then small deltas. Schema version is 3 (`crates/codex-live-types/schema.json`). Each agent can carry `plain_activity`, `steps`, and `attention`. Those are filled by a rule table in the server, never by a model call. An empty field is omitted on the LCD.
+`GET /health`, `GET /summary`, and `GET /events` are the whole API. `?delta=true` sends a full summary, then small deltas. Schema version is 4 (`crates/codex-live-types/schema.json`). Each agent carries `plain_activity`, `steps`, `attention`, and `status`, including sub-agents. `tokens.new_tokens` is this run's uncached input plus output; cached input is not included. Those lines are filled by a rule table in the server, never by a model call. An empty field is omitted on the LCD.
 
 Provider fixtures live in `fixtures/claude`, `fixtures/gemini`, and `fixtures/grok`. They are redacted. `scripts/secret_scan.py` rejects prompts and secrets in the tree.

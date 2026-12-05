@@ -36,6 +36,7 @@
         "recent_log",
         "started_at",
         "state",
+        "status",
         "tokens"
       ],
       "properties": {
@@ -172,6 +173,10 @@
         },
         "state": {
           "$ref": "#/definitions/AgentState"
+        },
+        "status": {
+          "description": "`working`, `thinking`, `idle`, `done`, or `error`. Present on sub-agents too.",
+          "type": "string"
         },
         "steps": {
           "description": "Plan or checklist items, newest plan wins. Empty when this provider recorded none.",
@@ -851,6 +856,7 @@
       "type": "object",
       "required": [
         "cached_input",
+        "new_tokens",
         "output",
         "reasoning",
         "source",
@@ -878,6 +884,12 @@
             "integer",
             "null"
           ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "new_tokens": {
+          "description": "This run's new tokens: uncached input plus output. Cached input is not included. Zero when `source` is not `rollout`, because a database total does not split cache.",
+          "type": "integer",
           "format": "uint64",
           "minimum": 0.0
         },

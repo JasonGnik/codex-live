@@ -115,13 +115,13 @@ function demo(step) {
     const [cached, fresh, output, reasoning] = tok;
     const live = state !== "done" && state !== "error";
     const a = {
-      id, parent_id: null, provider: "codex", bot, nickname: null, state,
+      id, parent_id: null, provider: "codex", bot, nickname: null, state, status: state,
       current_activity: { working: "running exec_command: cargo test", thinking: "reasoning", idle: "idle for 3m", done: "finished", error: "error: exit 101" }[state],
       plain_activity: { working: "Working", thinking: "Thinking", idle: "", done: "Finished", error: "Error" }[state],
       steps: [],
       attention: state === "done" ? "finished" : state === "error" ? "error" : "none",
       recent_log: [],
-      tokens: { cached_input: cached, uncached_input: fresh, output, reasoning, total: cached + fresh + output, context_window: 475000, last_turn_input: Math.round(fresh / 2), source: "rollout" },
+      tokens: { cached_input: cached, uncached_input: fresh, output, reasoning, total: cached + fresh + output, context_window: 475000, last_turn_input: Math.round(fresh / 2), source: "rollout", new_tokens: fresh + output },
       model: "gpt-6.2-sol", started_at: iso(now - 14 * 60e3 - 32e3), ended_at: state === "done" ? iso(now - 60e3) : null,
       liveness: live ? "live" : "recent", pid: live ? 4242 : null, cwd: `/workspace/${bot.toLowerCase().replace(/ /g, "-")}`,
       worktree: "wt-demo", reasoning_effort: "high", git_branch: "demo", agent_path: null, depth: 0, children: [],
@@ -190,7 +190,7 @@ function demo(step) {
   agent("demo-music", "Music Makers", "done", [310400, 24100, 8900, 3200], asleep);
   agent("demo-smb", "SMB Outreach", "error", [198600, 17800, 6100, 2050], asleep);
   agent("demo-owl", "Night Owl", "idle", [0, 0, 0, 0], {
-    tokens: { cached_input: 0, uncached_input: 0, output: 0, reasoning: 0, total: 96000, context_window: null, last_turn_input: null, source: "db_total" },
+    tokens: { cached_input: 0, uncached_input: 0, output: 0, reasoning: 0, total: 96000, context_window: null, last_turn_input: null, source: "db_total", new_tokens: 0 },
     plain_activity: "",
     steps: [],
     attention: "none",
@@ -205,7 +205,7 @@ function demo(step) {
   const reset = { epoch: Math.floor(now / 1000) + 2 * 86400 + 17 * 3600, iso: "" };
   reset.iso = new Date(reset.epoch * 1000).toISOString();
   return {
-    schema_version: 3, updated_at: iso(now), updated_at_ms: now,
+    schema_version: 4, updated_at: iso(now), updated_at_ms: now,
     weekly_limit_percent: 62, weekly_reset_at: reset,
     rate_limits: [{ provider: "codex", plan_type: "pro", observed_at: iso(now), weekly: { used_percent: 62, window_minutes: 10080, resets_at: reset }, five_hour: null, credits: null }],
     counts: { agents: agents.length, threads_total: agents.length, live: agents.filter((a) => a.liveness === "live").length, recent: 0, by_state: { working: by("working"), thinking: by("thinking"), idle: by("idle"), done: by("done"), error: by("error") } },
@@ -220,17 +220,17 @@ function laptop() {
   const iso = (ms) => new Date(ms).toISOString();
   const agent = {
     id: "laptop-field", parent_id: null, provider: "claude", bot: "Field Kit", nickname: null,
-    state: "thinking", current_activity: "reasoning",
+    state: "thinking", status: "thinking", current_activity: "reasoning",
     plain_activity: "Thinking", steps: [], attention: "none",
     recent_log: [{ ts: iso(now - 4000), kind: "reasoning", text: "reasoning" }],
-    tokens: { cached_input: 100, uncached_input: 20, output: 8, reasoning: 2, total: 128, context_window: null, last_turn_input: 120, source: "rollout" },
+    tokens: { cached_input: 100, uncached_input: 20, output: 8, reasoning: 2, total: 128, context_window: null, last_turn_input: 120, source: "rollout", new_tokens: 28 },
     model: "claude-sonnet-4-5", started_at: iso(now - 60e3), ended_at: null,
     liveness: "live", pid: 7, cwd: "/workspace/field-kit", worktree: null, reasoning_effort: null,
     git_branch: null, agent_path: null, depth: 0, children: [],
     last_activity_at: iso(now - 4000), last_activity_ms: now - 4000,
   };
   return {
-    schema_version: 3, updated_at: iso(now), updated_at_ms: now,
+    schema_version: 4, updated_at: iso(now), updated_at_ms: now,
     weekly_limit_percent: null, weekly_reset_at: null, rate_limits: [],
     counts: { agents: 1, threads_total: 1, live: 1, recent: 0, by_state: { working: 0, thinking: 1, idle: 0, done: 0, error: 0 } },
     bots: [{ bot: "Field Kit", agents: 1, live: 1 }], processes: [], agents: [agent],

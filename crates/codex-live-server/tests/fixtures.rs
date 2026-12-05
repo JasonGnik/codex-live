@@ -132,6 +132,9 @@ fn fixtures_subagent_tree() {
     assert_eq!(epicurus.nickname.as_deref(), Some("Epicurus"));
     assert_eq!(epicurus.agent_path.as_deref(), Some("/root/verify"));
     assert_eq!(epicurus.depth, 1);
+    assert_eq!(epicurus.status, epicurus.state.as_status());
+    assert!(!epicurus.plain_activity.is_empty());
+    assert!(!epicurus.started_at.is_empty());
     let tops = s.agents.iter().filter(|a| a.parent_id.is_none()).count();
     assert_eq!(tops, 8);
 }
@@ -154,15 +157,20 @@ fn fixtures_tokens_and_names() {
     assert_eq!(t.total, 4_863_321);
     assert_eq!(t.context_window, Some(475_000));
     assert_eq!(t.last_turn_input, Some(109_112));
+    assert_eq!(t.new_tokens, t.uncached_input + t.output);
+    assert_ne!(t.new_tokens, t.total);
+    assert_eq!(t.new_tokens + t.cached_input, t.total);
     assert!(!p.recent_log.is_empty() && p.recent_log.len() <= 20);
     assert_eq!(p.ended_at.as_deref(), Some("2026-12-04T21:49:53.755Z"));
 
     let db_only = agent(&s, "01a2424d-e934-7e50-bdf2-4af2ee348e53");
     assert_eq!(db_only.tokens.source, TokenSource::DbTotal);
     assert_eq!(db_only.tokens.total, 7_534_560);
+    assert_eq!(db_only.tokens.new_tokens, 0);
     let none = agent(&s, "01a23e52-8d0c-72d2-9f99-6ddc463d4b3d");
     assert_eq!(none.bot, "Redwood RAG");
     assert_eq!(none.tokens.source, TokenSource::None);
+    assert_eq!(none.tokens.new_tokens, 0);
 }
 
 #[cfg(unix)]

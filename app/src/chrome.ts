@@ -10,13 +10,20 @@ export interface WindowState {
   launch_at_login: boolean;
   width: number;
   height: number;
+  scale: number;
+  screen: boolean;
+  screen_scale: number;
 }
 
 export function applyChrome(state: WindowState) {
   const root = document.documentElement;
   root.style.setProperty("--shell-w", `${state.width}px`);
   root.style.setProperty("--shell-h", `${state.height}px`);
+  const screen = state.placement === "expanded" && state.screen;
+  const scale = state.placement === "collapsed" ? 1 : screen ? state.screen_scale : state.scale;
+  root.style.setProperty("--ui-scale", String(scale || 1));
   document.body.dataset.placement = state.placement;
+  document.body.dataset.surface = screen ? "screen" : "shell";
   const shell = document.getElementById("shell");
   const charm = document.getElementById("charm");
   if (shell) shell.hidden = state.placement !== "expanded";

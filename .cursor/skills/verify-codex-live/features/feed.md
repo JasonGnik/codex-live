@@ -1,6 +1,6 @@
 # Feed
 
-The feed is the read-only JSON and SSE API. A person can `curl` it, and the popup renders nothing until it arrives. Token figures are counts. Cached input is its own field and is never a price.
+The feed is the read-only JSON and SSE API. A person can `curl` it, and the popup renders nothing until it arrives. Token figures are counts. Cached input is its own field and is never a price. `new_tokens` is this run's uncached input plus output. Each sub-agent has its own phrase, status, and start time. A rule table fills those lines. No model call does.
 
 ## Sub-features
 
@@ -10,6 +10,8 @@ The feed is the read-only JSON and SSE API. A person can `curl` it, and the popu
 - `feed-sse` sends one full `summary` event first, on `/events` and on `/events?delta=true`.
 - `feed-keepalive` sends a `: keepalive` comment while the summary is not changing.
 - `feed-tokens` keeps cached input, fresh input, output, and reasoning as separate counts, with reasoning inside output.
+- `feed-new-tokens` sets `new_tokens` to uncached input plus output, and leaves it at zero when the source is not a rollout.
+- `feed-sub-status` gives every sub-agent `plain_activity`, a `status` that matches its state, and its own `started_at`.
 - `feed-privacy` leaves prompts, credentials, prices, and process command lines out of the public body.
 - `feed-weekly` reports the weekly window (`window_minutes` 10080), the used percent, and the reset timestamp.
 - `feed-bots` names each agent from the first folder of its cwd.
@@ -37,6 +39,8 @@ Preconditions:
 
 - **Fixture sample.** Launch the binary against the quiet fixtures. Run `node .cursor/skills/verify-codex-live/verify.mjs launch --server binary --sample fixtures`, then `node .cursor/skills/verify-codex-live/verify.mjs doctor`, then `node .cursor/skills/verify-codex-live/verify.mjs drive feed`. PASS `feed-health`, `feed-summary-fixtures`, `feed-sse`, `feed-keepalive`, `feed-tokens`, `feed-privacy`, `feed-weekly`, `feed-bots`, `feed-fields`, and `feed-nickname`. `feed-summary-live`, `feed-liveness`, and `feed-delta` print SKIP.
 - **Live sample and delta.** Clean up, then launch the binary with the fake live process. Run `node .cursor/skills/verify-codex-live/verify.mjs cleanup`, `node .cursor/skills/verify-codex-live/verify.mjs launch --server binary --sample fixtures-live`, `node .cursor/skills/verify-codex-live/verify.mjs doctor`, and `node .cursor/skills/verify-codex-live/verify.mjs drive feed`. PASS `feed-summary-live`, `feed-liveness`, and `feed-delta` in addition to the ids from the fixture launch. The Career cell reads THINKING, then WORKING, and the drill-in line contains `cargo test`. Evidence includes `delta.json` and `delta-working.png`.
+- **New tokens.** On a rollout agent, `new_tokens` equals `uncached_input + output` and is not the session total when cached input is present. A `db_total` or `none` agent reports `new_tokens` 0.
+- **Sub-agents.** Every agent with a parent has a string `plain_activity`, a `status` equal to its `state`, and a string `started_at`. At least one start time is filled in. On the demo popup a helper row shows `data-status`, `data-activity`, and `data-started`.
 - **Demo shape.** The same `drive feed` against `launch --server mock --sample demo` PASS the ids that do not require the binary. SKIP is still not a pass for the sample and delta ids.
 
 ## Gotchas

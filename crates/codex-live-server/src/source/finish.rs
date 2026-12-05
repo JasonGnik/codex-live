@@ -168,6 +168,7 @@ fn to_agent(
         bot: names.bot,
         nickname: row.nickname,
         state,
+        status: state.as_status().to_string(),
         current_activity: current_activity(
             state,
             row.last_event,

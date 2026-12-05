@@ -22,9 +22,21 @@ body {
   overflow: hidden;
 }
 #device {
-  width: fit-content;
-  height: fit-content;
+  position: relative;
+  width: 400px;
+  height: 500px;
   background: transparent;
+  transform: scale(var(--ui-scale, 1));
+  transform-origin: top left;
+}
+body[data-surface="screen"] #device {
+  width: 260px;
+  height: 248px;
+}
+body[data-placement="collapsed"] #device {
+  width: 72px;
+  height: 92px;
+  transform: none;
 }
 .shell {
   width: 400px;
@@ -65,10 +77,33 @@ body {
 .hit {
   position: absolute;
   pointer-events: auto;
-  background: transparent;
+  background: rgba(0, 0, 0, 0.02);
   border: 0;
   border-radius: 50%;
   padding: 0;
+}
+.grip {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  z-index: 6;
+  padding: 0;
+  border: 0;
+  background: rgba(0, 0, 0, 0.02);
+}
+.grip.nw { left: 0; top: 0; cursor: nwse-resize; }
+.grip.ne { right: 0; top: 0; cursor: nesw-resize; }
+.grip.sw { left: 0; bottom: 0; cursor: nesw-resize; }
+.grip.se { right: 0; bottom: 0; cursor: nwse-resize; }
+body[data-placement="collapsed"] .grip { display: none; }
+body[data-surface="screen"] #shell { width: 260px; height: 248px; }
+body[data-surface="screen"] .egg,
+body[data-surface="screen"] .slot { display: none; }
+body[data-surface="screen"] .lcd {
+  left: 0;
+  top: 0;
+  width: 260px;
+  height: 248px;
 }
 .brand { font: 10px "Press Start 2P", monospace; letter-spacing: 1px; }
 .blab { font: 7px "Press Start 2P", monospace; letter-spacing: 0.5px; }
@@ -290,7 +325,7 @@ textarea:focus { outline: 1px solid var(--soft); }
 .lcd .pel { width: 9px; height: 8px; display: block; }
 .lcd .tb2 { color: var(--soft); font-size: 14px; margin-top: 2px; white-space: nowrap; }
 .lcd .badge { position: static; margin-left: 6px; font: 9px/1 "IBM Plex Mono", monospace; }
-.lcd .row { position: relative; height: auto; min-height: 46px; gap: 0; padding: 2px 0; border-top: 0; border-bottom: 1px dashed var(--line); background: transparent; align-items: center; }
+.lcd .row { position: relative; height: auto; min-height: 46px; gap: 0; padding: 2px 0; border-top: 0; border-bottom: 1px dashed var(--line); background-color: rgba(0, 0, 0, 0.02); align-items: center; width: 100%; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .lcd .row.sel { background: linear-gradient(90deg, color-mix(in srgb, var(--c) 16%, transparent), transparent 70%); }
 .lcd .cell { background: transparent; border: 0; }
 .lcd .par { position: relative; width: 44px; flex: none; display: flex; justify-content: center; }
@@ -314,17 +349,18 @@ textarea:focus { outline: 1px solid var(--soft); }
 .lcd .dots i { width: 5px; height: 5px; background: #2c3240; display: block; }
 .lcd .dots i.on { background: #ffe14a; }
 .lcd .scene { height: auto; background: transparent; border: 0; padding: 18px 0; text-align: center; }
-.lcd .cot { position: relative; width: 74px; display: flex; flex-direction: column; align-items: center; background: transparent; border: 0; }
+.lcd .cot { position: relative; width: 74px; display: flex; flex-direction: column; align-items: center; background-color: rgba(0, 0, 0, 0.02); border: 0; font: inherit; color: inherit; cursor: pointer; padding: 0; }
+.lcd .cr { width: 100%; font: inherit; color: inherit; text-align: left; background-color: rgba(0, 0, 0, 0.02); cursor: pointer; padding: 0; }
 .lcd .cots { display: flex; justify-content: space-around; flex-wrap: wrap; }
 .lcd .cn { color: var(--c); }
 .lcd .now { width: 100%; max-width: 246px; }
 .lcd .now .ell { flex: none; display: inline-block; max-width: 64px; }
 .lcd .log { height: auto; max-height: 150px; background: transparent; border: 0; justify-content: flex-start; overflow: auto; }
-.lcd .hint { position: static; max-width: none; background: none; border: 0; color: var(--dim); font: 13px "VT323", monospace; }
-.lcd .tile { flex: 1; height: 28px; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; color: var(--soft); }
+.lcd .hint, .lcd .hint button { position: static; max-width: none; background-color: rgba(0, 0, 0, 0.02); border: 0; color: var(--dim); font: 13px "VT323", monospace; padding: 0; cursor: pointer; }
+.lcd .tile { flex: 1; height: 28px; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; color: var(--soft); font: inherit; background-color: rgba(0, 0, 0, 0.02); cursor: pointer; }
 .lcd .tile.on { border: 2px solid #ffe14a; color: var(--txt); }
 .lcd .tiles { display: flex; gap: 6px; }
-.lcd .cr { display: flex; align-items: center; gap: 6px; height: 19px; border-bottom: 1px dashed var(--line); }
+.lcd .cr { display: flex; align-items: center; gap: 6px; height: 19px; border: 0; border-bottom: 1px dashed var(--line); }
 .lcd .cr.sel { background: linear-gradient(90deg, color-mix(in srgb, var(--c) 18%, transparent), transparent 80%); }
 .lcd .settings textarea { font-size: 12px; }
 .lcd .offline { background: transparent; border: 0; padding: 8px; }

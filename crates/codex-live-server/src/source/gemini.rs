@@ -310,7 +310,9 @@ fn build(path: &Path, meta: &Value, messages: &[Value]) -> Option<(Observed, Str
                 context_window: None,
                 last_turn_input: last_prompt,
                 source: TokenSource::Rollout,
+                new_tokens: 0,
             }
+            .finish()
         } else {
             Tokens {
                 cached_input: 0,
@@ -321,6 +323,7 @@ fn build(path: &Path, meta: &Value, messages: &[Value]) -> Option<(Observed, Str
                 context_window: None,
                 last_turn_input: None,
                 source: TokenSource::None,
+                new_tokens: 0,
             }
         },
         live: false,

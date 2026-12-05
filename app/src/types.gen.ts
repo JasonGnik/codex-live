@@ -177,6 +177,10 @@ export interface Agent {
   started_at: string;
   state: AgentState;
   /**
+   * `working`, `thinking`, `idle`, `done`, or `error`. Present on sub-agents too.
+   */
+  status: string;
+  /**
    * Plan or checklist items, newest plan wins. Empty when this provider recorded none.
    */
   steps?: Step[];
@@ -229,6 +233,10 @@ export interface Tokens {
    * Input tokens of the most recent model call (context fill).
    */
   last_turn_input?: number | null;
+  /**
+   * This run's new tokens: uncached input plus output. Cached input is not included. Zero when `source` is not `rollout`, because a database total does not split cache.
+   */
+  new_tokens: number;
   /**
    * Output tokens, including reasoning.
    */

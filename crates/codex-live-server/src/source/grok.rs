@@ -365,6 +365,7 @@ fn usage_tokens(usage: Option<&Value>, signals: Option<&Value>) -> Tokens {
             context_window: context,
             last_turn_input: None,
             source: TokenSource::None,
+            new_tokens: 0,
         };
     }
     Tokens {
@@ -376,7 +377,9 @@ fn usage_tokens(usage: Option<&Value>, signals: Option<&Value>) -> Tokens {
         context_window: context,
         last_turn_input: None,
         source: TokenSource::Rollout,
+        new_tokens: 0,
     }
+    .finish()
 }
 
 fn nested_str(v: &Value, path: &[&str]) -> Option<String> {

@@ -4,7 +4,6 @@ import type { Device, Page } from "./machine";
 import { SHOWN } from "./machine";
 import {
   childrenOf,
-  clock,
   commas,
   ctWhen,
   displayName,
@@ -129,17 +128,24 @@ function hosts(snap: FeedSnapshot): string {
   return (snap.links ?? []).map((link) => link.label).filter(Boolean).join(" ");
 }
 
+function sublab(agent: Agent): string {
+  const name = displayName(agent);
+  const status = (agent.status || agent.state || "").trim();
+  const activity = phrase(agent);
+  const started = agent.started_at ?? "";
+  return (
+    `<span class="sublab" title="${esc(activity)}" data-status="${esc(status)}" data-activity="${esc(activity)}" data-started="${esc(started)}">` +
+    `<span>${esc(name)}</span>${status ? `<span class="dim">${esc(status)}</span>` : ""}</span>`
+  );
+}
+
 function subs(bot: BotView, sprite: Sprite, now: number): string {
   const shown = bot.subs.slice(0, 2);
   const extra = bot.subs.length - shown.length;
   return shown
     .map((agent, index) => {
       const more = index === shown.length - 1 && extra > 0 ? `<span class="more">+${extra}</span>` : "";
-      const name = displayName(agent);
-      return (
-        `<div class="mini"><span class="sublab"><span>${esc(name)}</span></span>` +
-        `${character(sprite, 24, visualOf(agent, now), "", false)}${more}</div>`
-      );
+      return `<div class="mini">${sublab(agent)}${character(sprite, 24, visualOf(agent, now), "", false)}${more}</div>`;
     })
     .join("");
 }
@@ -157,11 +163,11 @@ function row(bot: BotView, sprite: Sprite, selected: boolean, input: ScreenInput
     ? `<div class="stp">${steps ? `<span class="step-line">${esc(steps)}</span>` : ""}${mins != null ? `<span class="mins">${mins}m</span>` : ""}</div>`
     : "";
   return (
-    `<div class="row cell${selected ? " sel" : ""}" data-id="${esc(lead.id)}" data-bot="${esc(bot.bot)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
+    `<button type="button" class="row cell${selected ? " sel" : ""}" data-id="${esc(lead.id)}" data-bot="${esc(bot.bot)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
     `<div class="par">${character(sprite, 36, state, "", false)}${alertHtml(lead, input.acked)}</div>` +
     `<div class="meta"><div class="nm pname">${esc(bot.bot.toUpperCase())}</div>` +
     `<span class="prov">${PROV[bot.provider] ?? ""}</span>${act}${step}</div>` +
-    `<div class="minis">${subs(bot, sprite, input.now)}</div></div>`
+    `<div class="minis">${subs(bot, sprite, input.now)}</div></button>`
   );
 }
 
@@ -218,41 +224,21 @@ function napPage(snap: FeedSnapshot, input: ScreenInput): string {
       const mins = onTask(bot.lead.started_at, input.now);
       const line = phrase(bot.lead);
       return (
-        `<div class="cot cell${i === index ? " sel" : ""}" data-id="${esc(bot.lead.id)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
+        `<button type="button" class="cot cell${i === index ? " sel" : ""}" data-id="${esc(bot.lead.id)}" data-tauri-drag-region="false" style="--c:${sprite.color}">` +
         `<div class="cs">${character(sprite, 48, "done", "", false)}${alertHtml(bot.lead, input.acked)}<i class="z z1">z</i><i class="z z2">z</i></div>` +
         `<div class="blk"></div><div class="cn pname">${esc(bot.bot.toUpperCase())}</div>` +
         `<span class="prov">${PROV[bot.provider] ?? ""}</span>` +
         cotLine(line, mins) +
-        `</div>`
+        `</button>`
       );
     })
     .join("");
   return (
     energy(snap) +
-    `<div class="nh"><span class="nt">NAP ZONE</span><span>${asleep.length} asleep</span></div>` +
+    `<div class="nh"><span class="nt">SLEEPING</span><span>${asleep.length} asleep</span></div>` +
     `<div class="cots">${cots || `<div class="es">Nobody is sleeping.</div>`}</div>` +
-    `<div class="hint">A pick · B peek · C page</div>` +
+    `<div class="hint"><button type="button" data-act="next" data-tauri-drag-region="false">A pick</button> · <button type="button" data-act="open" data-tauri-drag-region="false">B peek</button> · <button type="button" data-act="page" data-tauri-drag-region="false">C page</button></div>` +
     footer(`${awake.length} awake · ${asleep.length} napping`, "nap")
-  );
-}
-
-function logPage(snap: FeedSnapshot, _input: ScreenInput): string {
-  const { awake, asleep } = splitBots(snap.summary!);
-  const lines = [...awake, ...asleep].flatMap((bot) =>
-    bot.lead.recent_log.map((entry) => ({ ...entry, bot: bot.bot })),
-  );
-  lines.sort((a, b) => b.ts.localeCompare(a.ts) || a.bot.localeCompare(b.bot));
-  const rows = lines
-    .map(
-      (entry) =>
-        `<div class="logrow"><span class="dim">${esc(clock(entry.ts))}</span> <span class="soft">${esc(entry.bot)}</span> ${esc(entry.text)}</div>`,
-    )
-    .join("");
-  return (
-    energy(snap) +
-    `<div class="sechead"><span class="px">LOG</span><span class="dim small">${lines.length} lines · newest first</span></div>` +
-    `<div class="log">${rows || `<div class="logrow dim">No log lines recorded.</div>`}</div>` +
-    footer(hosts(snap), "log")
   );
 }
 
@@ -274,7 +260,7 @@ function tokenBlock(agent: Agent, sprite: Sprite): string {
       `<div class="note dim">No breakdown recorded for this session (${t.source === "db_total" ? "DB total only" : "no token events"}). Counts only, no prices.</div>`
     );
   }
-  const fresh = t.uncached_input + t.output;
+  const fresh = typeof t.new_tokens === "number" ? t.new_tokens : t.uncached_input + t.output;
   const rows: [string, number, string][] = [
     ["uncached in", t.uncached_input, ""],
     ["output", t.output, ""],
@@ -283,7 +269,7 @@ function tokenBlock(agent: Agent, sprite: Sprite): string {
   const max = Math.max(t.uncached_input, t.output, 1);
   return (
     head +
-    `<div class="th"><span>NEW TOKENS (cached not counted)</span><span>${k(fresh)}</span></div>` +
+    `<div class="th" data-new="${fresh}"><span>NEW TOKENS (cached not counted)</span><span>${k(fresh)}</span></div>` +
     rows
       .map(
         ([label, value, cls]) =>
@@ -304,10 +290,7 @@ function drillPage(snap: FeedSnapshot, agent: Agent, input: ScreenInput): string
   const mins = onTask(agent.started_at, input.now);
   const kids = childrenOf(summary, agent.id).slice(0, 2);
   const minis = kids
-    .map((kid) => {
-      const name = displayName(kid);
-      return `<div class="mini sublab"><span>${esc(name)}</span>${character(sprite, 24, visualOf(kid, input.now), "", false)}</div>`;
-    })
+    .map((kid) => `<div class="mini">${sublab(kid)}${character(sprite, 24, visualOf(kid, input.now), "", false)}</div>`)
     .join("");
   const chip = line ? `<span class="chip${state === "worried" ? " stuck" : ""}">${esc(line)}</span>` : "";
   const time = mins != null ? `<span class="up">${mins} min on task</span>` : "";
@@ -320,7 +303,7 @@ function drillPage(snap: FeedSnapshot, agent: Agent, input: ScreenInput): string
     (steps ? `<div class="steps"><div class="sh"><span>${esc(steps.toUpperCase())}</span></div></div>` : "") +
     (minis ? `<div class="dsubs"><span>SUBS</span>${minis}</div>` : "") +
     `<div class="toks">${tokenBlock(agent, sprite)}</div>` +
-    `<button type="button" class="hint" data-nav="main" data-tauri-drag-region="false">B back</button></div>`
+    `<button type="button" class="hint" data-act="open" data-tauri-drag-region="false">B back</button></div>`
   );
 }
 
@@ -333,7 +316,10 @@ function settingsPage(snap: FeedSnapshot, input: ScreenInput): Sections {
   const index = rows.length ? input.device.index % rows.length : 0;
   const shell = input.appearance.shell || "lemon-pop";
   const tiles = ["lemon-pop", "smoke", "bubble"]
-    .map((id) => `<div class="tile${id === shell ? " on" : ""}"><span>${shellLabel(id)}</span></div>`)
+    .map(
+      (id) =>
+        `<button type="button" class="tile${id === shell ? " on" : ""}" data-shell-pick="${id}" data-tauri-drag-region="false"><span>${shellLabel(id)}</span></button>`,
+    )
     .join("");
   const characters = names
     .map((bot, i) => {
@@ -341,10 +327,10 @@ function settingsPage(snap: FeedSnapshot, input: ScreenInput): Sections {
       const sprite = spriteByKey(key) ?? spriteFor(bot);
       const on = index === i + 1;
       return (
-        `<div class="cr${on ? " sel" : ""}" style="--c:${sprite.color}" data-tauri-drag-region="false">` +
+        `<button type="button" class="cr${on ? " sel" : ""}" style="--c:${sprite.color}" data-pick="${esc(bot)}" data-tauri-drag-region="false">` +
         `<span class="cs2">${character(sprite, 16, "idle", "", false)}</span>` +
         `<span class="cb">${esc(bot)}</span>` +
-        `<span class="cv"><span class="cvn">${esc(characterLabel(key))}</span><span class="ix">${POOL.indexOf(key as (typeof POOL)[number]) + 1}/${POOL.length}</span></span></div>`
+        `<span class="cv"><span class="cvn">${esc(characterLabel(key))}</span><span class="ix">${POOL.indexOf(key as (typeof POOL)[number]) + 1}/${POOL.length}</span></span></button>`
       );
     })
     .join("");
@@ -376,7 +362,7 @@ export function idsFor(snap: FeedSnapshot | undefined, device: Device, _appearan
       : [];
     return ["__shell__", ...names];
   }
-  if (!snap?.summary || device.page === "log") return [];
+  if (!snap?.summary) return [];
   const { awake, asleep } = splitBots(snap.summary);
   const list = device.page === "nap" ? asleep : awake;
   return list.map((bot) => bot.lead.id);
@@ -390,7 +376,6 @@ export function deviceView(snap: FeedSnapshot, input: ScreenInput): { mode: stri
     if (agent) return { mode: "drill", sections: { body: drillPage(snap, agent, input) } };
   }
   if (input.device.page === "nap") return { mode: "nap", sections: { body: napPage(snap, input) } };
-  if (input.device.page === "log") return { mode: "log", sections: { body: logPage(snap, input) } };
   return { mode: "main", sections: mainSections(snap, input) };
 }
 

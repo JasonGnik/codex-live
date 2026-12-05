@@ -30,7 +30,7 @@
  * @property {string} repo
  */
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** Pinned clock the committed samples were generated with. */
 export const NOW_MS = 1_796_421_000_000;

@@ -1,11 +1,11 @@
 # Drill-in
 
-Drill-in is the screen behind one character: what it is doing, the recent log, and the token split for that session.
+Drill-in is the screen behind one character: what it is doing, and the token split for that session. The log is not a page. The message line stays on the summary. B back leaves the drill.
 
 ## Sub-features
 
 - `drill-activity` shows the current tool, ellipsizes the argument, and puts the full argument on the tooltip.
-- `drill-log` shows the live log, newest line last.
+- `drill-log` leaves the log off the LCD. Button C goes to Sleeping, then Settings, and the summary still has the message line.
 - `drill-model` puts the model and reasoning effort on the TOKENS line.
 - `drill-tokens` shows cached, fresh, output, and reasoning bars for a rollout session, and says a database-total session has no breakdown and no prices.
 
@@ -24,9 +24,9 @@ Preconditions:
 - IBM Plex Mono has loaded. The activity check fails if it has not, because a fallback font can hide the ellipsis.
 
 - **Activity.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive drill-in`. Choose DYSON SWARM. The NOW line's tool name and argument come from that agent's `current_activity`. The argument's `title` is the full text, `text-overflow` is `ellipsis`, and the element is wider than its box. Evidence gains `drill.png` and `drill.txt`.
-- **Log.** From the drill, two presses of C open the log page. It contains the message line and the newest log line from that agent, and the heading says newest first. Two more presses and a click on DYSON SWARM return to the drill.
+- **Log.** From the drill, one press of C shows SLEEPING and the next shows the server box. The LCD has no LOG heading. One more press and a click on DYSON SWARM return to the drill. The agent's message line is still in the summary.
 - **Model.** The TOKENS heading contains the agent's model and reasoning effort.
-- **Bars.** The four rows are Cached in, Fresh in, Output, and ↳ reasoning, with the counts from the summary. The note says counts only, no prices, and that cached input is not fresh spend. Escape, choose NIGHT OWL, and the note says DB total only and Counts only, no prices.
+- **Bars.** The four rows are uncached in, output, reasoning, and cached, with the counts from the summary. The note says counts only, no prices, and that cached input is not fresh spend. B back, then C, then NIGHT OWL: the note says DB total only and Counts only, no prices.
 
 ## Gotchas
 

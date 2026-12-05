@@ -106,7 +106,7 @@ fn login_on_by_default() -> bool {
 }
 
 /// The persisted widget. `width` and `height` are not stored; they come from [`Placement::frame`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowChrome {
     pub placement: Placement,
     #[serde(default)]
@@ -115,6 +115,44 @@ pub struct WindowChrome {
     pub y: Option<i32>,
     #[serde(default = "login_on_by_default")]
     pub launch_at_login: bool,
+    /// Uniform scale of the egg. 1 is 400×500. The charm ignores this.
+    #[serde(default = "shell_scale_default")]
+    pub scale: f64,
+    /// The LCD fills the window, with no shell around it.
+    #[serde(default)]
+    pub screen: bool,
+    /// Uniform scale of the screen-only LCD. 2 is 520×496.
+    #[serde(default = "screen_scale_default")]
+    pub screen_scale: f64,
+}
+
+pub const SHELL_W: f64 = 400.0;
+pub const SHELL_H: f64 = 500.0;
+pub const SCREEN_W: f64 = 260.0;
+pub const SCREEN_H: f64 = 248.0;
+pub const SHELL_SCALE_MIN: f64 = 0.8;
+pub const SHELL_SCALE_MAX: f64 = 1.75;
+pub const SCREEN_SCALE_MIN: f64 = 1.25;
+pub const SCREEN_SCALE_MAX: f64 = 3.0;
+
+fn shell_scale_default() -> f64 {
+    1.0
+}
+
+fn screen_scale_default() -> f64 {
+    2.0
+}
+
+pub fn clamp_scale(scale: f64, screen: bool) -> f64 {
+    let (min, max) = if screen {
+        (SCREEN_SCALE_MIN, SCREEN_SCALE_MAX)
+    } else {
+        (SHELL_SCALE_MIN, SHELL_SCALE_MAX)
+    };
+    if !scale.is_finite() {
+        return if screen { screen_scale_default() } else { shell_scale_default() };
+    }
+    ((scale * 100.0).round() / 100.0).clamp(min, max)
 }
 
 impl Default for WindowChrome {
@@ -124,12 +162,15 @@ impl Default for WindowChrome {
             x: None,
             y: None,
             launch_at_login: true,
+            scale: shell_scale_default(),
+            screen: false,
+            screen_scale: screen_scale_default(),
         }
     }
 }
 
 /// What the webview reads. Size is derived so the shell and the window cannot disagree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WindowSnapshot {
     pub placement: Placement,
     pub x: Option<i32>,
@@ -137,11 +178,30 @@ pub struct WindowSnapshot {
     pub launch_at_login: bool,
     pub width: u32,
     pub height: u32,
+    pub scale: f64,
+    pub screen: bool,
+    pub screen_scale: f64,
 }
 
 impl WindowChrome {
+    /// The window size. Collapsed is always the charm. Otherwise the egg or the
+    /// screen-only LCD, scaled uniformly so the picture keeps its aspect ratio.
     pub fn frame(&self) -> Frame {
-        self.placement.frame()
+        if self.placement == Placement::Collapsed {
+            return Placement::Collapsed.frame();
+        }
+        if self.screen {
+            let scale = clamp_scale(self.screen_scale, true);
+            return Frame {
+                width: (SCREEN_W * scale).round() as u32,
+                height: (SCREEN_H * scale).round() as u32,
+            };
+        }
+        let scale = clamp_scale(self.scale, false);
+        Frame {
+            width: (SHELL_W * scale).round() as u32,
+            height: (SHELL_H * scale).round() as u32,
+        }
     }
 
     pub fn snapshot(&self) -> WindowSnapshot {
@@ -153,6 +213,9 @@ impl WindowChrome {
             launch_at_login: self.launch_at_login,
             width: frame.width,
             height: frame.height,
+            scale: clamp_scale(self.scale, false),
+            screen: self.screen,
+            screen_scale: clamp_scale(self.screen_scale, true),
         }
     }
 
@@ -296,6 +359,29 @@ mod tests {
         let loaded = load_path(&path);
         assert_eq!(loaded, chrome);
         assert_eq!(loaded.snapshot().width, 72);
+        assert_eq!(loaded.scale, 1.0);
+        assert!(!loaded.screen);
+        assert_eq!(loaded.screen_scale, 2.0);
+
+        chrome.placement = Placement::Expanded;
+        chrome.scale = 1.5;
+        chrome.screen = true;
+        chrome.screen_scale = 2.0;
+        save_path(&path, &chrome).unwrap();
+        let scaled = load_path(&path);
+        assert_eq!(scaled.snapshot().width, 520);
+        assert_eq!(scaled.snapshot().height, 496);
+        assert_eq!(
+            WindowChrome {
+                screen: false,
+                ..scaled.clone()
+            }
+            .frame(),
+            Frame {
+                width: 600,
+                height: 750
+            }
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

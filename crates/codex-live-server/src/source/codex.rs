@@ -371,6 +371,7 @@ fn to_agent(
         bot: names.bot,
         nickname,
         state,
+        status: state.as_status().to_string(),
         current_activity: current_activity(state, last_event, last_text, quiet_secs),
         plain_activity,
         steps,
@@ -418,7 +419,9 @@ fn tokens(row: &ThreadRow, rollout: Option<&RolloutSummary>) -> Tokens {
             context_window: u.context_window,
             last_turn_input: u.last_turn_input,
             source: TokenSource::Rollout,
-        },
+            new_tokens: 0,
+        }
+        .finish(),
         None => Tokens {
             cached_input: 0,
             uncached_input: 0,
@@ -432,6 +435,8 @@ fn tokens(row: &ThreadRow, rollout: Option<&RolloutSummary>) -> Tokens {
             } else {
                 TokenSource::None
             },
-        },
+            new_tokens: 0,
+        }
+        .finish(),
     }
 }

@@ -24,6 +24,9 @@ let chrome: WindowState = {
   launch_at_login: true,
   width: 400,
   height: 500,
+  scale: 1,
+  screen: false,
+  screen_scale: 2,
 };
 let ui: Device = fresh();
 let settingsError = "";
@@ -204,6 +207,32 @@ document.addEventListener("click", async (event) => {
     }
     return;
   }
+  const shellPick = target.closest<HTMLElement>("[data-shell-pick]")?.dataset.shellPick;
+  if (shellPick) {
+    appearance = { ...appearance, shell: shellPick };
+    installShell(deviceEl, appearance.shell);
+    ui = { ...ui, page: "settings", index: 0, drill: null };
+    try {
+      appearance = { ...appearance, ...(await invoke<LocalSettings>("set_appearance", { settings: appearance })) };
+      settingsError = "";
+    } catch (err) {
+      settingsError = String(err);
+    }
+    render();
+    return;
+  }
+  const picked = target.closest<HTMLElement>("[data-pick]")?.dataset.pick;
+  if (picked && ui.page === "settings") {
+    const ids = idsFor(snap, ui, appearance);
+    const index = ids.indexOf(picked);
+    if (index < 0) return;
+    if (ui.index === index) press("open");
+    else {
+      ui = { ...ui, index };
+      render();
+    }
+    return;
+  }
   if (act) return;
   const id = target.closest<HTMLElement>("[data-id]")?.dataset.id;
   if (id && ui.page !== "settings" && snap?.summary) {
@@ -274,7 +303,13 @@ document.addEventListener(
   (event) => {
     if (event.button !== 0) return;
     const target = event.target as HTMLElement;
-    if (target.closest("#charm")) return;
+    if (target.closest("#charm") || target.closest(".grip")) return;
+    if (document.body.dataset.surface === "screen" && target.closest(".tb") && !target.closest("button, a, [data-id]")) {
+      event.preventDefault();
+      event.stopPropagation();
+      void invoke("drag_window");
+      return;
+    }
     if (target.closest(BLOCK_DRAG)) return;
     if (!target.closest("[data-tauri-drag-region]")) return;
     event.preventDefault();
@@ -283,6 +318,71 @@ document.addEventListener(
   },
   true,
 );
+
+function clampScale(scale: number, screen: boolean) {
+  const min = screen ? 1.25 : 0.8;
+  const max = screen ? 3 : 1.75;
+  if (!Number.isFinite(scale)) return screen ? 2 : 1;
+  return Math.min(max, Math.max(min, Math.round(scale * 100) / 100));
+}
+
+let grip: { x: number; y: number; start: number; baseW: number; baseH: number; corner: string; screen: boolean; next: number } | null = null;
+
+document.addEventListener("pointerdown", (event) => {
+  const handle = (event.target as HTMLElement).closest<HTMLElement>(".grip");
+  if (!handle || event.button !== 0 || document.body.dataset.placement === "collapsed") return;
+  event.preventDefault();
+  event.stopPropagation();
+  const screen = document.body.dataset.surface === "screen";
+  const start = screen ? chrome.screen_scale : chrome.scale;
+  grip = {
+    x: event.clientX,
+    y: event.clientY,
+    start,
+    baseW: screen ? 260 : 400,
+    baseH: screen ? 248 : 500,
+    corner: handle.dataset.corner ?? "se",
+    screen,
+    next: start,
+  };
+});
+
+document.addEventListener("pointermove", (event) => {
+  if (!grip) return;
+  const dx = event.clientX - grip.x;
+  const dy = event.clientY - grip.y;
+  const growX = grip.corner.includes("e") ? dx : -dx;
+  const growY = grip.corner.includes("s") ? dy : -dy;
+  const sx = (grip.baseW * grip.start + growX) / grip.baseW;
+  const sy = (grip.baseH * grip.start + growY) / grip.baseH;
+  grip.next = clampScale(Math.abs(growX) >= Math.abs(growY) ? sx : sy, grip.screen);
+  document.documentElement.style.setProperty("--ui-scale", String(grip.next));
+});
+
+document.addEventListener("pointerup", () => {
+  if (!grip) return;
+  const next = grip.next;
+  grip = null;
+  void invoke<WindowState>("set_scale", { scale: next }).then(async (state) => {
+    chrome = state;
+    applyChrome(chrome);
+    await fit();
+  });
+});
+
+document.addEventListener("dblclick", (event) => {
+  const target = event.target as HTMLElement;
+  if (!target.closest(".lcd")) return;
+  if (target.closest("button, a, input, textarea, select, .row, .cot, .cr, .tile, .grip")) return;
+  event.preventDefault();
+  const enabled = document.body.dataset.surface !== "screen";
+  void invoke<WindowState>("set_screen", { enabled }).then(async (state) => {
+    chrome = state;
+    applyChrome(chrome);
+    render();
+    await fit();
+  });
+});
 
 let charmPress: { x: number; y: number; moved: boolean } | null = null;
 document.addEventListener("mousedown", (event) => {
