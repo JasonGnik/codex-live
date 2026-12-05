@@ -199,8 +199,8 @@ function stage(a: Agent, sprite: Sprite, subs: Agent[], title: string): string {
   const m = /^running ([\w.-]+): (.*)$/.exec(a.current_activity);
   const now =
     a.state === "working" && m
-      ? `<b style="color:${c}">${esc(m[1])}</b><span class="ell">${esc(m[2])}</span>`
-      : `<span class="ell">${esc(a.current_activity)}</span>`;
+      ? `<b style="color:${c}">${esc(m[1])}</b><span class="ell" title="${esc(m[2])}">${esc(m[2])}</span>`
+      : `<span class="ell" title="${esc(a.current_activity)}">${esc(a.current_activity)}</span>`;
   const busy = a.state === "working" || a.state === "thinking";
   const started = Date.parse(a.started_at);
   const when = a.ended_at
