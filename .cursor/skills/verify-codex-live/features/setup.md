@@ -1,0 +1,29 @@
+# Agent setup
+
+A person sends one prompt to their Grok Bot. The agent runs `scripts/install-server.sh` on the computer where the agents already run, then walks the person through Tailscale on their laptop, a one-time login on the same account, and the tailnet URL in the desktop app. The server stays on loopback. The tunnel stays on the tailnet.
+
+## Sub-features
+
+- `setup-install` reads the install scripts and the workflows. One file detects the machine. The installer can skip the tunnel for the smoke test. The release builds Linux x86_64 and Linux aarch64 server binaries under distinct asset names. CI runs the installer in a clean container.
+
+## How to get to it (user POV)
+
+- Send the prompt in the README section "Set up with your Grok Bot".
+- Install Tailscale on the laptop from the official download page and sign in.
+- Open the Tailscale login URL the agent sends, once, with that same account. The account in the Tailscale menu matches `account=` from `scripts/status.sh`.
+- Download the app. Open Settings, then Advanced, paste the tailnet URL, and press Test. On a Mac, clear the quarantine flag or right-click Open.
+
+## Driving it with verify-codex-live
+
+Preconditions:
+
+- `node .cursor/skills/verify-codex-live/verify.mjs launch --server binary --sample fixtures`
+- The script and workflow files are in the repo. This check does not start Tailscale and does not bind a port.
+
+- **Install.** Run `node .cursor/skills/verify-codex-live/verify.mjs drive setup`. `scripts/platform.sh` is the only file that calls `uname`. `scripts/install-server.sh` accepts `--no-tunnel` and `--force-reauth`, builds with cargo when no release asset exists, and the runtime starts userspace tailscaled plus `serve --bg`. Status reads the Tailscale `LoginName` and prints `account=`. `.github/workflows/ci.yml` runs `scripts/smoke-install.sh` in `ubuntu:24.04`. `.github/workflows/release.yml` builds `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` and stages `codex-live-server-<target>`.
+
+## Gotchas
+
+- This check proves the scripts and the workflows declare the install path. The container job is what proves `/health` answers and that a second run does not restart the server.
+- `--no-tunnel` is the smoke test. A setup for a person does not pass it.
+- The scripts refuse a bind that is not `127.0.0.1`. They do not call Funnel, sudo, or `codex login`.

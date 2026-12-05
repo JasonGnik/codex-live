@@ -6,6 +6,16 @@ Grok Bot users are the audience. Those agents run on Grok Bot's computer, a remo
 
 The server is read-only. It binds `127.0.0.1:8787` and never writes a session. A missing provider directory means that provider is absent. It is not an error.
 
+## Set up with your Grok Bot
+
+On the computer where your agents run, send this to your Grok Bot, or to any coding agent:
+
+```
+Set up Grokagatchi for me: follow https://github.com/JasonGnik/grokagatchi/blob/main/docs/SETUP-FOR-AGENTS.md and send me the links it tells you to.
+```
+
+The agent installs the server and starts a private Tailscale address. It then walks you through Tailscale on your laptop: install it, sign in, open the one-time login for the server with that same account, and paste the tailnet URL into the app (Settings, then Advanced, then Test). You do not install Rust, and the port stays off the public internet. The manual steps are below if you want to do it yourself.
+
 ## Five minutes on a Grok Bot computer
 
 On the box where the agents run:
@@ -69,6 +79,9 @@ Tag releases (`.github/workflows/release.yml`) publish unsigned builds:
 | macOS Intel | `.dmg` | `x86_64-apple-darwin` |
 | Windows | `.msi` and `.exe` | `x86_64-pc-windows-msvc` |
 | Linux | `.AppImage` and `.deb` | `x86_64-unknown-linux-gnu` |
+| Linux ARM64 | (server only) | `aarch64-unknown-linux-gnu` |
+
+Each server asset is named `codex-live-server-<target>`, for example `codex-live-server-x86_64-unknown-linux-gnu`.
 
 macOS will refuse an unsigned app from the internet until you right-click it, choose Open, then Open again, or run:
 
@@ -119,6 +132,6 @@ cd app && npm run tauri dev
 node app/scripts/mock-server.mjs --demo
 ```
 
-`GET /health`, `GET /summary`, and `GET /events` are the whole API. `?delta=true` sends a full summary, then small deltas. Schema version is 4 (`crates/codex-live-types/schema.json`). Each agent carries `plain_activity`, `steps`, `attention`, and `status`, including sub-agents. `tokens.new_tokens` is this run's uncached input plus output; cached input is not included. Those lines are filled by a rule table in the server, never by a model call. An empty field is omitted on the LCD.
+`GET /health`, `GET /summary`, and `GET /events` are the whole API. `?delta=true` sends a full summary, then small deltas. Schema version is 5 (`crates/codex-live-types/schema.json`). Each agent carries `plain_activity`, `steps`, `attention`, and `status`, including sub-agents. `tokens.new_tokens` is this run's uncached input plus output; cached input is not included. Those lines are filled by a rule table in the server, never by a model call. An empty field is omitted on the LCD.
 
 Provider fixtures live in `fixtures/claude`, `fixtures/gemini`, and `fixtures/grok`. They are redacted. `scripts/secret_scan.py` rejects prompts and secrets in the tree.
